@@ -378,9 +378,9 @@ body {
     break-inside: avoid;
   }
 
+  /* 결론이 한 쪽보다 길 수 있으므로 쪽 경계에서 나뉘게 둔다(통째로 넘기면 앞쪽에 큰 빈칸이 생긴다). */
   .report-conclusion {
     padding: 4.5mm 5.5mm !important;
-    break-inside: avoid;
   }
 
   .report-conclusion .report-body {

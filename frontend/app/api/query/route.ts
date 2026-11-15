@@ -1,5 +1,6 @@
 import { generateText } from 'ai';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
+import { isStructuredReport } from '@/utils/generation';
 
 export const maxDuration = 300;
 
@@ -124,12 +125,38 @@ export async function POST(req: Request) {
       throw generationError;
     }
 
-    // 6. Return JSON response
+    // 6. 보고서 형식 답변은 API 키 소유자의 히스토리에 저장한다. 웹 히스토리에서 다시 볼 수 있고,
+    //    /api/report-pdf로 웹과 같은 양식의 PDF를 받을 수 있다. 저장 실패는 답변 전달을 막지 않는다.
+    let reportId: number | null = null;
+    if (isStructuredReport(text, ragIntent)) {
+      try {
+        const backendUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+        const saved = await fetch(`${backendUrl}/history`, {
+          method: 'POST',
+          headers: { ...backendAuth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query, answer: text, engine: GENERATION_MODEL.replace(/^openai\//, ''), sources: ragSources,
+            client_request_id: jobId, generation_job_id: jobId,
+          }),
+          cache: 'no-store',
+        });
+        if (saved.ok) reportId = (await saved.json())?.id ?? null;
+        else console.error(JSON.stringify({ event: 'api_query_save_failed', requestId, status: saved.status }));
+      } catch (saveError) {
+        console.error(JSON.stringify({ event: 'api_query_save_error', requestId, error: saveError instanceof Error ? saveError.message : String(saveError) }));
+      }
+    }
+    const origin = new URL(req.url).origin;
+
+    // 7. Return JSON response
     return new Response(
       JSON.stringify({
         answer: text,
         sources: ragSources,
-        intent: ragIntent
+        intent: ragIntent,
+        report_id: reportId,
+        report_url: reportId ? `${origin}/report?id=${reportId}` : null,
+        pdf_url: reportId ? `${origin}/api/report-pdf?id=${reportId}` : null,
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
