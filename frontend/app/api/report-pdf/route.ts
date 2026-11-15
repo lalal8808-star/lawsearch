@@ -24,9 +24,9 @@ function authHeaders(req: Request): Record<string, string> | null {
 async function launchBrowser() {
   // 로컬 개발에서는 설치된 Chrome을 쓴다(@sparticuz/chromium 바이너리는 Linux 전용).
   const localChrome = process.env.CHROME_EXECUTABLE_PATH;
-  if (localChrome) return puppeteer.launch({ executablePath: localChrome, headless: true });
+  if (localChrome) return puppeteer.launch({ executablePath: localChrome, headless: true, args: ['--lang=ko-KR'] });
   return puppeteer.launch({
-    args: chromium.args,
+    args: [...chromium.args, '--lang=ko-KR'],
     executablePath: await chromium.executablePath(),
     headless: true,
   });
@@ -63,6 +63,9 @@ export async function GET(req: Request) {
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: 1240, height: 1754 });
+    // 날짜·시각을 웹에서 보는 것과 같게(한국어, 한국 시간) 표시한다. 서버 기본값은 en-US/UTC다.
+    await page.emulateTimezone('Asia/Seoul');
+    await page.setExtraHTTPHeaders({ 'Accept-Language': 'ko-KR,ko;q=0.9' });
     // 보고서 화면은 sessionStorage의 보고서를 그대로 렌더링한다(로그인 없이 내용만 그림).
     await page.evaluateOnNewDocument((data: string) => {
       sessionStorage.setItem('jonglaw_last_report', data);
