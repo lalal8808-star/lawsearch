@@ -55,7 +55,7 @@ class RAGEngine:
 
         # 백엔드 보조 LLM(detect_intent / detect_required_laws / filter_relevant_uploads)은
         # 임베딩과 동일하게 Gemini(GOOGLE_API_KEY)를 사용한다. 메인 채팅/보고서 생성은
-        # 프론트에서 Vercel AI Gateway(GPT-5.6 Sol)로 처리하므로 백엔드엔 OpenAI 키가 필요 없다.
+        # 프론트에서 Vercel AI Gateway(GPT-6.1 Sol)로 처리하므로 백엔드엔 OpenAI 키가 필요 없다.
         self.chat_llm = ChatGoogleGenerativeAI(
             model="gemini-2.5-flash",
             temperature=0.7,

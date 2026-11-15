@@ -1018,7 +1018,7 @@ def _monthly_usage(db: Session, user_id: int):
 class CreateJobRequest(BaseModel):
     query: str = Field(min_length=1, max_length=20000)
     kind: str = Field(default="consultation", max_length=30)
-    model: str = Field(default="openai/gpt-5.6-sol", max_length=100)
+    model: str = Field(default="openai/gpt-6.1-sol", max_length=100)
 
 
 class UpdateJobRequest(BaseModel):
@@ -1220,7 +1220,7 @@ async def save_report_history(
     current_user: User = Depends(auth.get_current_user),
     db: Session = Depends(get_db)
 ):
-    # 채팅이 Vercel /api/chat(GPT-5.6 Sol)로 옮겨가면서 백엔드 /query의 히스토리 저장이
+    # 채팅이 Vercel /api/chat(GPT-6.1 Sol)로 옮겨가면서 백엔드 /query의 히스토리 저장이
     # 더 이상 호출되지 않으므로, REPORT 생성 후 프론트가 이 엔드포인트로 저장한다.
     # 네트워크 타임아웃 뒤 클라이언트가 재시도해도 같은 사용자의 동일 보고서를
     # 다시 만들지 않고 기존 ID를 반환한다.

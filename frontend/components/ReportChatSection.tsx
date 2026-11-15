@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Send, MessageSquare, Loader2, Scale, Save, Download, CheckCircle2, AlertCircle } from 'lucide-react';
 import api, { getAuthToken } from '@/utils/api';
+import { GENERATION_MODEL } from '@/utils/model';
 
 interface Message {
     role: 'user' | 'assistant';
@@ -82,7 +83,7 @@ export default function ReportChatSection({ reportId, initialHistory = [], query
         let jobId: string | null = null;
 
         try {
-            const jobRes = await api.post('/jobs', { query: userMessage, kind: 'followup', model: 'openai/gpt-5.6-sol' });
+            const jobRes = await api.post('/jobs', { query: userMessage, kind: 'followup', model: GENERATION_MODEL });
             jobId = jobRes.data.id;
             const token = await getAuthToken(); // 항상 갱신된 세션 토큰 사용
 

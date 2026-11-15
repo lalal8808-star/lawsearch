@@ -1,6 +1,7 @@
 import { generateText } from 'ai';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
 import { isStructuredReport } from '@/utils/generation';
+import { GENERATION_MODEL_LABEL } from '@/utils/model';
 
 export const maxDuration = 300;
 
@@ -135,7 +136,7 @@ export async function POST(req: Request) {
           method: 'POST',
           headers: { ...backendAuth, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            query, answer: text, engine: GENERATION_MODEL.replace(/^openai\//, ''), sources: ragSources,
+            query, answer: text, engine: GENERATION_MODEL_LABEL, sources: ragSources,
             client_request_id: jobId, generation_job_id: jobId,
           }),
           cache: 'no-store',

@@ -47,7 +47,7 @@ class JobsHistoryApiTest(unittest.TestCase):
         response = self.client.post("/jobs", json={
             "query": "변전공사 인허가 기준",
             "kind": "consultation",
-            "model": "openai/gpt-5.6-sol",
+            "model": "openai/gpt-6.1-sol",
         })
         self.assertEqual(response.status_code, 200)
         job_id = response.json()["id"]
@@ -93,7 +93,7 @@ class JobsHistoryApiTest(unittest.TestCase):
         response = self.client.post("/jobs", json={
             "query": "변전공사 인허가 기준",
             "kind": "consultation",
-            "model": "openai/gpt-5.6-sol",
+            "model": "openai/gpt-6.1-sol",
         })
         self.assertEqual(response.status_code, 200)
         job_id = response.json()["id"]

@@ -8,6 +8,7 @@ import axios from "axios";
 import { useAuth } from "@/context/AuthContext";
 import ImageUpload from "./ImageUpload";
 import { isStructuredReport, streamingProgress, usagePercent } from "@/utils/generation";
+import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
 
 type ChatMessage = {
     role: string;
@@ -83,7 +84,7 @@ export default function AIPanel() {
                     { role: 'user', content: recoverable.query },
                     {
                         role: 'assistant', content: recoverable.result, sources: recoverable.sources || [],
-                        intent: recoverable.intent || 'REPORT', engine: recoverable.model || 'gpt-5.6-sol',
+                        intent: recoverable.intent || 'REPORT', engine: recoverable.model || GENERATION_MODEL_LABEL,
                         clientRequestId: recoverable.id, jobId: recoverable.id,
                         saveStatus: 'failed', saveError: '이전에 생성되었지만 히스토리에 저장되지 않은 보고서를 복구했습니다.',
                     },
@@ -122,7 +123,7 @@ export default function AIPanel() {
         answer: string,
         sources: any[],
         jobId: string,
-        engine = "gpt-5.6-sol"
+        engine = GENERATION_MODEL_LABEL
     ) => {
         const clientRequestId = jobId;
         setProgress((previous) => Math.max(previous, 90));
@@ -204,7 +205,7 @@ export default function AIPanel() {
             const saveRes = await api.post('/history', {
                 query: messages[messageIndex - 1]?.content || "질의 사항",
                 answer: msg.content,
-                engine: msg.engine || 'gpt-5.6-sol',
+                engine: msg.engine || GENERATION_MODEL_LABEL,
                 sources: msg.sources || [],
                 client_request_id: clientRequestId,
                 generation_job_id: msg.jobId,
@@ -289,12 +290,12 @@ export default function AIPanel() {
                     content: `${selectedImage.name} 분석 결과입니다.`,
                     visionData: res.data,
                     intent: "VISION_ANALYSIS",
-                    engine: "gpt-5.6-sol"
+                    engine: GENERATION_MODEL_LABEL
                 };
                 setMessages((prev) => [...prev, assistantMsg]);
                 setSelectedImage(null); // Clear after send
             } else {
-                const jobRes = await api.post('/jobs', { query: currentQuery, kind: 'consultation', model: 'openai/gpt-5.6-sol' });
+                const jobRes = await api.post('/jobs', { query: currentQuery, kind: 'consultation', model: GENERATION_MODEL });
                 const jobId: string = jobRes.data.id;
                 activeJobId = jobId;
                 streamingRef.current = false;
@@ -354,7 +355,7 @@ export default function AIPanel() {
                 // Append an empty assistant message for streaming
                 setMessages((prev) => [
                     ...prev,
-                    { role: "assistant", content: "", sources, intent, engine: "gpt-5.6-sol", jobId }
+                    { role: "assistant", content: "", sources, intent, engine: GENERATION_MODEL_LABEL, jobId }
                 ]);
 
                 // 서버는 순수 텍스트 스트림을 보냄 → 청크를 그대로 누적
@@ -426,7 +427,7 @@ export default function AIPanel() {
                             recoveredAnswer,
                             Array.isArray(recoveredJob.sources) ? recoveredJob.sources : [],
                             activeJobId,
-                            recoveredJob.model?.replace(/^openai\//, "") || "gpt-5.6-sol"
+                            recoveredJob.model?.replace(/^openai\//, "") || GENERATION_MODEL_LABEL
                         );
                         return;
                     }

@@ -5,7 +5,7 @@ import { limitChatMessages } from '@/utils/chat-limits';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
 
 // 이 라우트는 한 요청에서 인증 → 백엔드 query-context(법령 자동수집·임베딩·벡터검색, 20초+)
-// → GPT-5.6 Sol 보고서 생성까지 수행한다. 기본 타임아웃으로는 스트림 시작 전에 끊겨
+// → GPT-6.1 Sol 보고서 생성까지 수행한다. 기본 타임아웃으로는 스트림 시작 전에 끊겨
 // 진행률이 98%에서 멈춘 것처럼 보이므로 상한을 늘린다.
 export const maxDuration = 300;
 

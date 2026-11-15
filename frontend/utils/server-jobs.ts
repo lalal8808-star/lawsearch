@@ -2,7 +2,9 @@
 // 모델 호출 전에 백엔드에서 작업 하나를 선점(queued→running)해 사용자별 호출 수·월 한도를
 // 서버가 강제하고, 끝나면 실제 토큰 사용량을 기록한다.
 
-export const GENERATION_MODEL = 'openai/gpt-5.6-sol';
+import { GENERATION_MODEL } from './model';
+
+export { GENERATION_MODEL };
 
 export type BackendAuth = Record<string, string>;
 
