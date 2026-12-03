@@ -89,6 +89,33 @@ class JobsHistoryApiTest(unittest.TestCase):
         self.assertEqual(linked["status"], "complete")
         self.assertEqual(linked["report_id"], report_id)
 
+    def test_contract_analysis_is_saved_with_structure_and_tags(self):
+        analysis = {
+            "document_type": "공사도급계약서",
+            "risk_level": "고",
+            "toxic_clauses": [{"clause": "제12조 지체상금", "reason": "상한 없음", "suggestion": "총액 10% 상한"}],
+            "missing_items": ["하자담보 기간"],
+            "overall_opinion": "체결 전 수정 필요",
+        }
+        response = self.client.post("/history", json={
+            "query": "계약서 분석 · 도급계약서.pdf",
+            "answer": "공사도급계약서 · 위험도 고",
+            "analysis": analysis,
+            "tags": ["계약서 분석", " 계약서 분석 ", "", "x" * 40],
+        })
+        self.assertEqual(response.status_code, 200)
+        detail = self.client.get(f"/history/{response.json()['id']}").json()
+        self.assertEqual(detail["analysis"], analysis)
+        self.assertEqual(detail["tags"], ["계약서 분석", "x" * 30])
+
+        plain = self.client.post("/history", json={"query": "일반 질의", "answer": "## 결론\n답변"})
+        self.assertIsNone(self.client.get(f"/history/{plain.json()['id']}").json()["analysis"])
+
+        oversized = self.client.post("/history", json={
+            "query": "큰 분석", "answer": "본문", "analysis": {"overall_opinion": "가" * 100_001},
+        })
+        self.assertEqual(oversized.status_code, 413)
+
     def test_generated_report_survives_late_client_stream_error(self):
         response = self.client.post("/jobs", json={
             "query": "변전공사 인허가 기준",

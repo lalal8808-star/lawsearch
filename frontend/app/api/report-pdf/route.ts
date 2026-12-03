@@ -53,6 +53,7 @@ export async function GET(req: Request) {
     engine: detail.engine,
     createdAt: detail.created_at,
     chat_history: [],
+    visionData: detail.analysis || null,
   };
 
   const started = Date.now();

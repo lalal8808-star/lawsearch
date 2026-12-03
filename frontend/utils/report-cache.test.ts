@@ -13,4 +13,10 @@ describe("isUsableReportCache", () => {
     it("accepts a complete cache for the requested report", () => {
         expect(isUsableReportCache({ reportId: "42", answer: "보고서 본문" }, "42")).toBe(true);
     });
+
+    it("accepts an unsaved report opened by its generation job id", () => {
+        const unsaved = { reportId: "JL-123456", generationJobId: "job-1", answer: "분석 본문" };
+        expect(isUsableReportCache(unsaved, "job-1")).toBe(true);
+        expect(isUsableReportCache(unsaved, "job-2")).toBe(false);
+    });
 });

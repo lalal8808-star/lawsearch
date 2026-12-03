@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { claimGenerationJob, JobGateError } from './server-jobs';
+import { claimGenerationJob, JobGateError, saveHistoryReport } from './server-jobs';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -39,5 +39,34 @@ describe('claimGenerationJob', () => {
     expect(failure.status).toBe(503);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>502</html>', { status: 502 })));
     await expect(claimGenerationJob({}, { jobId: 'j', query: 'q', kind: 'k' })).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('backend timeouts', () => {
+  it('gives up on a backend that does not answer and says why', async () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    const fetchMock = vi.fn().mockRejectedValue(timeout);
+    vi.stubGlobal('fetch', fetchMock);
+    const failure = await claimGenerationJob({}, { jobId: 'j', query: 'q', kind: 'k' }).catch((e) => e);
+    expect(failure).toMatchObject({ status: 503, message: expect.stringContaining('서버 응답이 늦어') });
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe('saveHistoryReport', () => {
+  it('returns the saved report id', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { id: 71, saved: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(saveHistoryReport({ Authorization: 'Bearer t' }, { query: 'q', answer: 'a' })).resolves.toBe(71);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/history$/);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ query: 'q', answer: 'a' });
+  });
+
+  it('reports a failed save as null instead of throwing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(500, { detail: 'db down' })));
+    await expect(saveHistoryReport({}, {})).resolves.toBeNull();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+    await expect(saveHistoryReport({}, {})).resolves.toBeNull();
   });
 });

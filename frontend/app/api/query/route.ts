@@ -1,5 +1,5 @@
 import { generateText } from 'ai';
-import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
+import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, saveHistoryReport, updateGenerationJob } from '@/utils/server-jobs';
 import { isStructuredReport } from '@/utils/generation';
 import { GENERATION_MODEL_LABEL } from '@/utils/model';
 
@@ -130,22 +130,10 @@ export async function POST(req: Request) {
     //    /api/report-pdf로 웹과 같은 양식의 PDF를 받을 수 있다. 저장 실패는 답변 전달을 막지 않는다.
     let reportId: number | null = null;
     if (isStructuredReport(text, ragIntent)) {
-      try {
-        const backendUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
-        const saved = await fetch(`${backendUrl}/history`, {
-          method: 'POST',
-          headers: { ...backendAuth, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query, answer: text, engine: GENERATION_MODEL_LABEL, sources: ragSources,
-            client_request_id: jobId, generation_job_id: jobId,
-          }),
-          cache: 'no-store',
-        });
-        if (saved.ok) reportId = (await saved.json())?.id ?? null;
-        else console.error(JSON.stringify({ event: 'api_query_save_failed', requestId, status: saved.status }));
-      } catch (saveError) {
-        console.error(JSON.stringify({ event: 'api_query_save_error', requestId, error: saveError instanceof Error ? saveError.message : String(saveError) }));
-      }
+      reportId = await saveHistoryReport(backendAuth, {
+        query, answer: text, engine: GENERATION_MODEL_LABEL, sources: ragSources,
+        client_request_id: jobId, generation_job_id: jobId,
+      }, { requestId, route: 'api_query' });
     }
     const origin = new URL(req.url).origin;
 

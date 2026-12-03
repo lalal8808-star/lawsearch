@@ -1208,6 +1208,20 @@ async def get_ai_usage(
 
 # --- History Endpoints ---
 
+MAX_ANALYSIS_JSON_CHARS = 100_000
+
+
+def _clean_tags(tags) -> List[str]:
+    clean: List[str] = []
+    for t in (tags or []):
+        t = (t or "").strip()[:30] if isinstance(t, str) else ""
+        if t and t not in clean:
+            clean.append(t)
+        if len(clean) >= 10:
+            break
+    return clean
+
+
 class SaveReportRequest(BaseModel):
     query: str
     answer: str
@@ -1215,6 +1229,9 @@ class SaveReportRequest(BaseModel):
     sources: Optional[List[dict]] = None
     client_request_id: Optional[str] = Field(default=None, max_length=64)
     generation_job_id: Optional[str] = Field(default=None, max_length=64)
+    # 계약서 분석 보고서는 화면을 다시 그릴 수 있게 구조화된 결과를 함께 저장한다.
+    analysis: Optional[dict] = None
+    tags: Optional[List[str]] = None
 
 @app.post("/history")
 async def save_report_history(
@@ -1226,6 +1243,8 @@ async def save_report_history(
     # 더 이상 호출되지 않으므로, REPORT 생성 후 프론트가 이 엔드포인트로 저장한다.
     # 네트워크 타임아웃 뒤 클라이언트가 재시도해도 같은 사용자의 동일 보고서를
     # 다시 만들지 않고 기존 ID를 반환한다.
+    if payload.analysis is not None and len(json.dumps(payload.analysis, ensure_ascii=False)) > MAX_ANALYSIS_JSON_CHARS:
+        raise HTTPException(status_code=413, detail="분석 결과가 너무 커서 저장할 수 없습니다.")
     if payload.client_request_id:
         existing = db.query(Report).filter(
             Report.user_id == current_user.id,
@@ -1243,6 +1262,8 @@ async def save_report_history(
         sources=payload.sources or [],
         evidence_manifest=build_evidence_manifest(payload.sources or []),
         generation_job_id=payload.generation_job_id,
+        analysis=payload.analysis,
+        tags=_clean_tags(payload.tags),
     )
     db.add(new_report)
     db.commit()
@@ -1342,13 +1363,7 @@ async def update_report_tags(
     report = db.query(Report).filter(Report.id == report_id, Report.user_id == current_user.id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
-    clean = []
-    for t in (payload.tags or []):
-        t = (t or "").strip()[:30]
-        if t and t not in clean:
-            clean.append(t)
-        if len(clean) >= 10:
-            break
+    clean = _clean_tags(payload.tags)
     report.tags = clean
     db.commit()
     return {"id": report.id, "tags": clean}

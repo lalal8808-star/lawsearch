@@ -3,7 +3,9 @@ import { generateText } from 'ai';
 // PDF/이미지 파싱 + GPT-6.1 Sol 분석까지 한 요청에서 처리하므로 기본 타임아웃보다 여유가 필요하다.
 export const maxDuration = 300;
 import { createClient } from '@supabase/supabase-js';
-import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
+import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, saveHistoryReport, updateGenerationJob } from '@/utils/server-jobs';
+import { GENERATION_MODEL_LABEL } from '@/utils/model';
+import { ANALYSIS_TAG, analysisReportQuery, analysisToMarkdown, parseAnalysisText } from '@/utils/contract-analysis';
 // @ts-expect-error pdf-parse v1 has no compatible ESM type declaration
 import pdf from 'pdf-parse/lib/pdf-parse.js';
 
@@ -151,9 +153,9 @@ export async function POST(req: Request) {
     }
 
     // 5. Vercel AI Gateway 경유 분석 요청 (인증은 VERCEL_OIDC_TOKEN 자동 처리)
-    let text: string;
+    let generated: Awaited<ReturnType<typeof generateText>>;
     try {
-      const generated = await generateText({
+      generated = await generateText({
         model: GENERATION_MODEL,
         messages,
         temperature: 0,
@@ -165,12 +167,6 @@ export async function POST(req: Request) {
           },
         },
       });
-      text = generated.text;
-      // 분석 결과는 보고서 히스토리 대상이 아니므로 result는 저장하지 않고 사용량만 기록한다.
-      await updateGenerationJob(backendAuth, jobId, {
-        status: 'complete', stage: '문서 분석 완료', progress: 100,
-        token_usage: JSON.parse(JSON.stringify(generated.usage || {})),
-      });
     } catch (generationError) {
       await updateGenerationJob(backendAuth, jobId, {
         status: 'error', stage: '문서 분석 실패',
@@ -179,30 +175,51 @@ export async function POST(req: Request) {
       throw generationError;
     }
 
-    // 7. JSON 응답 추출 및 반환
-    let jsonString = text.trim();
-    if (jsonString.includes('```json')) {
-      jsonString = jsonString.split('```json')[1].split('```')[0].trim();
-    } else if (jsonString.includes('```')) {
-      jsonString = jsonString.split('```')[1].split('```')[0].trim();
-    }
-
-    try {
-      const parsedJson = JSON.parse(jsonString);
-      return new Response(JSON.stringify(parsedJson), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
+    // 6. JSON 결과를 정해진 모양으로 맞춘다. 형식이 깨졌어도 쓴 토큰은 사용량에 기록한다.
+    const tokenUsage = JSON.parse(JSON.stringify(generated.usage || {}));
+    const analysis = parseAnalysisText(generated.text);
+    if (!analysis) {
+      await updateGenerationJob(backendAuth, jobId, {
+        status: 'error', stage: '분석 결과 형식 오류', token_usage: tokenUsage,
+        error: 'AI 분석 결과를 JSON으로 읽지 못했습니다.',
       });
-    } catch {
-      console.error('JSON Parsing failed on response:', text);
+      console.error(JSON.stringify({ event: 'analyze_parse_failed', requestId, chars: generated.text.length }));
       return new Response(
-        JSON.stringify({ 
-          error: 'AI의 분석 결과를 올바른 데이터 구조로 변환하는 데 실패했습니다.', 
-          detail: text 
-        }),
+        JSON.stringify({ error: 'AI의 분석 결과를 올바른 데이터 구조로 변환하는 데 실패했습니다.', detail: generated.text }),
         { status: 500, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    await updateGenerationJob(backendAuth, jobId, {
+      status: 'complete', stage: '문서 분석 완료', progress: 95, token_usage: tokenUsage,
+    });
+
+    // 7. 분석 결과를 보고서 히스토리에 저장한다. 브라우저가 중간에 닫혀도 서버에서 저장되고,
+    //    여기서 실패하면 브라우저가 같은 작업 ID로 다시 저장한다(중복 저장 안 됨).
+    const reportQuery = analysisReportQuery(file.name, description);
+    const reportAnswer = analysisToMarkdown(analysis);
+    const reportId = await saveHistoryReport(backendAuth, {
+      query: reportQuery,
+      answer: reportAnswer,
+      engine: GENERATION_MODEL_LABEL,
+      sources: [],
+      client_request_id: jobId,
+      generation_job_id: jobId,
+      analysis,
+      tags: [ANALYSIS_TAG],
+    }, { requestId, route: 'analyze' });
+
+    // 분석 항목을 최상위에도 두어, 배포 직후 이전 화면(최상위 필드를 읽음)에서도 그대로 보이게 한다.
+    return new Response(JSON.stringify({
+      ...analysis,
+      analysis,
+      report_id: reportId,
+      generation_job_id: jobId,
+      report_query: reportQuery,
+      report_answer: reportAnswer,
+    }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
   } catch (err: any) {
     console.error(JSON.stringify({ event: 'analyze_route_error', requestId, error: err?.message || String(err) }));
     return jsonError(500, `서버 내부 분석 오류가 발생했습니다. (요청 ID: ${requestId})`);

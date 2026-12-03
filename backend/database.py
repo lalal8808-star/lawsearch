@@ -101,6 +101,8 @@ class Report(Base):
     generation_job_id = Column(String, nullable=True, index=True)
     chat_history = Column(JSON, default=list) # Store list of {"role": "...", "content": "..."}
     tags = Column(JSON, default=list) # 사용자 태그 목록 (폴더는 태그로 대체)
+    # 계약서 분석 보고서의 구조화된 결과(문서 종류·위험도·독소 조항 등). 일반 보고서는 NULL.
+    analysis = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     owner = relationship("User", back_populates="reports")
@@ -243,7 +245,8 @@ def run_migrations():
             cols = [c["name"] for c in insp.get_columns("reports")]
             json_type = "JSONB" if engine.dialect.name == "postgresql" else "TEXT"
             for column, coltype in (("tags", json_type), ("client_request_id", "VARCHAR"),
-                                    ("evidence_manifest", json_type), ("generation_job_id", "VARCHAR")):
+                                    ("evidence_manifest", json_type), ("generation_job_id", "VARCHAR"),
+                                    ("analysis", json_type)):
                 if column not in cols and _run_ddl(f"ALTER TABLE reports ADD COLUMN {column} {coltype}"):
                     print(f"Migration: added reports.{column} ({coltype})")
             indexes = _existing_indexes("reports")

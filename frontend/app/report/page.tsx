@@ -7,6 +7,7 @@ import LegalWatchModal from "@/components/LegalWatchModal";
 import { AuthProvider } from "@/context/AuthContext";
 import api from "@/utils/api";
 import { isUsableReportCache } from "@/utils/report-cache";
+import { ANALYSIS_TAG } from "@/utils/contract-analysis";
 
 export default function ReportPage() {
     const [reportData, setReportData] = useState<any>(null);
@@ -55,6 +56,8 @@ export default function ReportPage() {
                         saveStatus: "saved",
                         clientRequestId: detail.client_request_id,
                         generationJobId: detail.generation_job_id,
+                        // 계약서 분석 보고서는 저장된 구조화 결과로 분석 화면을 다시 그린다.
+                        visionData: detail.analysis || null,
                     };
                     setReportData(full);
                     sessionStorage.setItem("jonglaw_last_report", JSON.stringify(full));
@@ -102,6 +105,7 @@ export default function ReportPage() {
                 sources: reportData.sources || [],
                 client_request_id: clientRequestId,
                 generation_job_id: reportData.generationJobId,
+                ...(reportData.visionData ? { analysis: reportData.visionData, tags: [ANALYSIS_TAG] } : {}),
             });
             const id = res.data?.id;
             if (!id) throw new Error("저장된 보고서 ID를 받지 못했습니다.");

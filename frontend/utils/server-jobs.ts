@@ -16,6 +16,12 @@ export class JobGateError extends Error {
 
 const backendUrl = () => (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
+// 작업 선점·기록·저장은 가벼운 요청이다. 백엔드가 응답하지 않으면 함수 제한 시간(최대 300초)까지
+// 붙잡혀 있지 않고 이 시간 안에 포기한다(콜드 스타트 여유 포함).
+export const BACKEND_TIMEOUT_MS = 15000;
+const backendSignal = () => AbortSignal.timeout(BACKEND_TIMEOUT_MS);
+const isTimeout = (error: unknown) => error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+
 async function toGateError(response: Response): Promise<JobGateError> {
   let detail: unknown;
   try {
@@ -45,6 +51,7 @@ export async function claimGenerationJob(
         headers: { ...auth, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: query.slice(0, 20000) || kind, kind, model: GENERATION_MODEL }),
         cache: 'no-store',
+        signal: backendSignal(),
       });
       if (!created.ok) throw await toGateError(created);
       claimId = String((await created.json()).id);
@@ -53,12 +60,15 @@ export async function claimGenerationJob(
       method: 'POST',
       headers: auth,
       cache: 'no-store',
+      signal: backendSignal(),
     });
     if (!started.ok) throw await toGateError(started);
     return claimId;
   } catch (error) {
     if (error instanceof JobGateError) throw error;
-    throw new JobGateError(503, 'AI 사용량을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    throw new JobGateError(503, isTimeout(error)
+      ? '서버 응답이 늦어 요청을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.'
+      : 'AI 사용량을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
   }
 }
 
@@ -70,10 +80,37 @@ export async function updateGenerationJob(auth: BackendAuth, jobId: string | und
       headers: { ...auth, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
+      signal: backendSignal(),
     });
     if (!response.ok) console.error(JSON.stringify({ event: 'job_update_failed', jobId, status: response.status }));
   } catch (error) {
     console.error(JSON.stringify({ event: 'job_update_error', jobId, error: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+/**
+ * 생성한 보고서를 요청한 사용자의 히스토리에 저장하고 보고서 ID를 돌려준다.
+ * 같은 client_request_id로 다시 저장하면 백엔드가 기존 ID를 돌려주므로 재시도해도 중복되지 않는다.
+ * 저장 실패는 생성 결과 전달을 막지 않도록 null로 알린다.
+ */
+export async function saveHistoryReport(auth: BackendAuth, body: Record<string, unknown>, logContext: Record<string, unknown> = {}) {
+  try {
+    const response = await fetch(`${backendUrl()}/history`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      signal: backendSignal(),
+    });
+    if (!response.ok) {
+      console.error(JSON.stringify({ event: 'history_save_failed', status: response.status, ...logContext }));
+      return null;
+    }
+    const id = Number((await response.json())?.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'history_save_error', error: error instanceof Error ? error.message : String(error), ...logContext }));
+    return null;
   }
 }
 

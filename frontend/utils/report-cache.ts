@@ -1,5 +1,6 @@
 export type CachedReport = {
     reportId?: string | number;
+    generationJobId?: unknown;
     answer?: unknown;
     [key: string]: unknown;
 };
@@ -11,5 +12,7 @@ export type CachedReport = {
 export function isUsableReportCache(report: CachedReport | null, resolvedId?: string | null): boolean {
     if (!report || typeof report.answer !== "string" || !report.answer.trim()) return false;
     if (!resolvedId) return true;
-    return String(report.reportId || "") === String(resolvedId);
+    // 저장에 실패한 보고서는 생성 작업 ID로 열린다(/report?id=<작업 ID>).
+    return String(report.reportId || "") === String(resolvedId)
+        || (typeof report.generationJobId === "string" && report.generationJobId === String(resolvedId));
 }
