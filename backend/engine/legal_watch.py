@@ -4,6 +4,18 @@ from sqlalchemy.orm import Session
 from database import Subscription, Notification, User
 from api.law_client import law_client
 from datetime import datetime
+from urllib.parse import urlencode
+
+LAW_GO_KR_LAW_URL = "https://www.law.go.kr/LSW/lsInfoP.do"
+
+
+def law_source_url(mst: str, enforced_date: str = "") -> str:
+    """국가법령정보센터에서 해당 법령 버전(법령일련번호)의 원문을 여는 공개 주소."""
+    params = {"lsiSeq": mst}
+    if enforced_date and enforced_date.isdigit() and len(enforced_date) == 8:
+        params["efYd"] = enforced_date
+    return f"{LAW_GO_KR_LAW_URL}?{urlencode(params)}"
+
 
 class LegalWatchEngine:
     async def check_updates(self, db: Session) -> List[Dict[str, Any]]:
@@ -45,7 +57,7 @@ class LegalWatchEngine:
                             type="LAW_UPDATE",
                             title=f"🔔 법령 개정 알림: {sub.law_name}",
                             message=f"사용자님께서 구독하신 '{sub.law_name}' 법령이 {latest_date}부로 개정({amendment_type})되었습니다. 이전 상담 내용과 관련된 변경 사항이 있는지 확인해보세요.",
-                            link=f"/laws/detail/{latest_mst}" # Potential link format
+                            link=law_source_url(latest_mst, latest_date),
                         )
                         db.add(notification)
                         

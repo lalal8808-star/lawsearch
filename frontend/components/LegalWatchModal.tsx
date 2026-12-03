@@ -5,6 +5,7 @@ import { X, Bell, Bookmark, Trash2, CheckCircle2, Info, ExternalLink, Loader2 } 
 import { motion, AnimatePresence } from "framer-motion";
 import api from "@/utils/api";
 import { useAuth } from "@/context/AuthContext";
+import { notificationHref } from "@/utils/law-links";
 
 interface Notification {
     id: number;
@@ -163,7 +164,9 @@ export default function LegalWatchModal({ isOpen, onClose, initialTab = "notific
                                         <p className="text-sm font-bold">새로운 알림이 없습니다.</p>
                                     </div>
                                 ) : (
-                                    notifications.map((notif) => (
+                                    notifications.map((notif) => {
+                                    const href = notificationHref(notif.link);
+                                    return (
                                         <div
                                             key={notif.id}
                                             className={`p-5 rounded-[10px] border transition-all ${notif.is_read
@@ -192,9 +195,13 @@ export default function LegalWatchModal({ isOpen, onClose, initialTab = "notific
                                                         )}
                                                     </div>
                                                 </div>
-                                                {notif.link && (
+                                                {href && (
                                                     <a
-                                                        href={notif.link}
+                                                        href={href}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        title="국가법령정보센터에서 원문 보기"
+                                                        aria-label="국가법령정보센터에서 원문 보기"
                                                         className="p-2 bg-secondary/[0.05] hover:bg-secondary/10 rounded-lg text-secondary transition-all"
                                                         onClick={() => markAsRead(notif.id)}
                                                     >
@@ -203,7 +210,8 @@ export default function LegalWatchModal({ isOpen, onClose, initialTab = "notific
                                                 )}
                                             </div>
                                         </div>
-                                    ))
+                                    );
+                                })
                                 )}
                             </div>
                         ) : (
@@ -247,7 +255,7 @@ export default function LegalWatchModal({ isOpen, onClose, initialTab = "notific
                     <div className="p-5 bg-secondary/[0.025] border-t border-secondary/[0.08] flex items-center gap-3">
                         <Info size={14} className="text-accent" />
                         <p className="text-[9px] font-bold text-muted uppercase tracking-[0.2em]">
-                            Updates are monitored via LAW.GO.KR API in real-time.
+                            Checked daily against LAW.GO.KR (국가법령정보센터).
                         </p>
                     </div>
                 </motion.div>
