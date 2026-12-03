@@ -9,6 +9,8 @@ import { useAuth } from "@/context/AuthContext";
 import ImageUpload from "./ImageUpload";
 import { isStructuredReport, streamingProgress, usagePercent } from "@/utils/generation";
 import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
+import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, withDraft, withEntryUpdate, withSent } from "@/utils/query-vault";
+import { useQueryVault, vaultUserKey } from "@/utils/use-query-vault";
 
 type ChatMessage = {
     role: string;
@@ -39,9 +41,72 @@ export default function AIPanel() {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     // 답변 스트림을 받기 시작하면 받은 분량 자체가 진행 신호이므로 서버 폴링 값으로 덮어쓰지 않는다.
     const streamingRef = useRef(false);
+    // 질의 보관함: 입력 중인 질의와 보낸 질의를 이 기기에 저장해 서버 오류·창 닫힘에도 잃지 않게 한다.
+    const { vault, update: updateVault, persistOk: vaultPersistOk, ready: vaultReady, key: vaultStorageKey } = useQueryVault(vaultUserKey(user));
+    const restoredVaultKeyRef = useRef<string | null>(null);
+    const latestQueryRef = useRef(query);
+    const signedOutRef = useRef(false);
 
     useEffect(() => {
         setMounted(true);
+    }, []);
+
+    // 저장된 작성 중 질의를 입력창에 되살린다(이미 입력 중인 내용이 있으면 덮지 않는다).
+    useEffect(() => {
+        if (!vaultReady || restoredVaultKeyRef.current === vaultStorageKey) return;
+        restoredVaultKeyRef.current = vaultStorageKey;
+        const draft = vault.draft?.text;
+        if (draft) setQuery((current) => current.trim() ? current : draft);
+    }, [vaultReady, vaultStorageKey, vault.draft]);
+
+    // 입력하는 대로 저장한다. 창을 닫거나 다른 앱으로 넘어갈 때는 기다리지 않고 바로 저장한다.
+    useEffect(() => {
+        latestQueryRef.current = query;
+        if (restoredVaultKeyRef.current !== vaultStorageKey) return;
+        const save = () => !signedOutRef.current && updateVault((current) => {
+            const next = withDraft(current, latestQueryRef.current, Date.now());
+            return (next.draft?.text || "") === (current.draft?.text || "") ? current : next;
+        });
+        const timer = window.setTimeout(save, 300);
+        const onHide = () => { if (document.visibilityState === "hidden") save(); };
+        window.addEventListener("pagehide", save);
+        document.addEventListener("visibilitychange", onHide);
+        return () => {
+            window.clearTimeout(timer);
+            window.removeEventListener("pagehide", save);
+            document.removeEventListener("visibilitychange", onHide);
+        };
+    }, [query, vaultStorageKey, updateVault]);
+
+    // 직접 로그아웃하면 공용 기기에 질의가 남지 않도록 입력창을 비우고 더 저장하지 않는다.
+    useEffect(() => {
+        const onSignedOut = () => {
+            signedOutRef.current = true;
+            setQuery("");
+        };
+        window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+        return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    }, []);
+
+    // 질의 보관함에서 고른 질의를 입력창에 불러온다.
+    useEffect(() => {
+        const onLoad = (event: Event) => {
+            const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+            if (!text) return;
+            const current = latestQueryRef.current;
+            if (current.trim() && current.trim() !== text.trim()
+                && !window.confirm("입력창에 작성 중인 내용이 있습니다. 보관된 질의로 바꿀까요?\n(지금 내용은 보관함에 남지 않습니다)")) return;
+            setQuery(text);
+            textareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+            window.setTimeout(() => {
+                const textarea = textareaRef.current;
+                if (!textarea) return;
+                textarea.focus();
+                textarea.setSelectionRange(text.length, text.length);
+            }, 50);
+        };
+        window.addEventListener(LOAD_QUERY_EVENT, onLoad);
+        return () => window.removeEventListener(LOAD_QUERY_EVENT, onLoad);
     }, []);
 
     // Auto-expand textarea
@@ -265,7 +330,19 @@ export default function AIPanel() {
         setLoading(true);
         setProgress(0);
         setLoadingStage("요청 등록 중...");
-        const currentQuery = query.trim() || (selectedImage ? `${selectedImage.name} 분석 요청` : "");
+        const typedQuery = query.trim();
+        const currentQuery = typedQuery || (selectedImage ? `${selectedImage.name} 분석 요청` : "");
+        // 보낸 질의는 결과가 나올 때까지 보관함에 남긴다. 실패하면 입력창에도 되돌려 놓는다.
+        const vaultEntryId = typedQuery ? crypto.randomUUID() : null;
+        if (vaultEntryId) updateVault((current) => withSent(current, { id: vaultEntryId, text: typedQuery, now: Date.now() }));
+        const settleVaultEntry = (patch: Partial<Pick<VaultEntry, "status" | "jobId" | "reportId" | "note">>) => {
+            if (vaultEntryId) updateVault((current) => withEntryUpdate(current, vaultEntryId, patch, Date.now()));
+        };
+        const failVaultEntry = (note: string) => {
+            if (!vaultEntryId) return;
+            settleVaultEntry({ status: "failed", note });
+            setQuery((current) => current.trim() ? current : typedQuery);
+        };
         const userMsg = { role: "user", content: currentQuery };
         setMessages((prev) => [...prev, userMsg]);
         setQuery("");
@@ -294,10 +371,12 @@ export default function AIPanel() {
                 };
                 setMessages((prev) => [...prev, assistantMsg]);
                 setSelectedImage(null); // Clear after send
+                settleVaultEntry({ status: "done" });
             } else {
                 const jobRes = await api.post('/jobs', { query: currentQuery, kind: 'consultation', model: GENERATION_MODEL });
                 const jobId: string = jobRes.data.id;
                 activeJobId = jobId;
+                settleVaultEntry({ jobId });
                 streamingRef.current = false;
                 setCurrentJobId(jobId);
                 setProgress(jobRes.data.progress || 5);
@@ -319,6 +398,7 @@ export default function AIPanel() {
                 if (!response.ok) {
                     if (response.status === 401) {
                         setMessages((prev) => prev.slice(0, -1)); // 401 오류 시 방금 추가된 빈 버블 제거
+                        failVaultEntry("로그인이 만료되어 보내지 못했습니다. 다시 로그인한 뒤 보내 주세요.");
                         handle401Error();
                         return;
                     }
@@ -396,23 +476,32 @@ export default function AIPanel() {
                 const isReport = isStructuredReport(assistantAnswer, intent);
 
                 if (isReport) {
-                    await persistAndOpenGeneratedReport(currentQuery, assistantAnswer, sources, jobId);
+                    const saved = await persistAndOpenGeneratedReport(currentQuery, assistantAnswer, sources, jobId);
+                    settleVaultEntry({ status: "done", reportId: saved.reportId, note: saved.saveError });
                 } else {
                     setProgress(100);
+                    settleVaultEntry({ status: "done" });
                 }
             }
 
         } catch (error: any) {
-            if (error.name === 'CanceledError') return;
+            // 취소 버튼(handleCancel)이 화면 안내와 작업 상태를 이미 처리했다.
+            if (error.name === 'CanceledError' || controller.signal.aborted) {
+                failVaultEntry("생성을 취소했습니다.");
+                return;
+            }
             console.error("AI Query Error:", error);
             
             if (error.response?.status === 401 || error.status === 401) {
+                failVaultEntry("로그인이 만료되어 보내지 못했습니다. 다시 로그인한 뒤 보내 주세요.");
                 handle401Error();
                 return;
             }
             
             const detail = error.response?.data?.detail || error.response?.data?.error || error.message;
-            const message = typeof detail === "string" ? detail : "서버 통신 중 오류가 발생했습니다.";
+            const message = !error.response && (error.message === "Network Error" || error.message === "Failed to fetch" || error.message === "Load failed")
+                ? "서버에 연결하지 못했습니다. 질의는 보관함에 저장되어 있으니 잠시 후 다시 보내 주세요."
+                : typeof detail === "string" ? detail : "서버 통신 중 오류가 발생했습니다.";
             // 모바일 Safari/PWA가 응답 스트림만 끊는 경우 서버에는 완성본이 남아 있다.
             // 실패로 덮어쓰기 전에 서버 작업을 조회해 완성본을 히스토리에 저장하고 연다.
             if (activeJobId) {
@@ -422,13 +511,14 @@ export default function AIPanel() {
                     const recoveredJob = jobResponse.data;
                     const recoveredAnswer = typeof recoveredJob?.result === "string" ? recoveredJob.result : "";
                     if (recoveredAnswer && isStructuredReport(recoveredAnswer, recoveredJob?.intent)) {
-                        await persistAndOpenGeneratedReport(
+                        const saved = await persistAndOpenGeneratedReport(
                             recoveredJob.query || currentQuery,
                             recoveredAnswer,
                             Array.isArray(recoveredJob.sources) ? recoveredJob.sources : [],
                             activeJobId,
                             recoveredJob.model?.replace(/^openai\//, "") || GENERATION_MODEL_LABEL
                         );
+                        settleVaultEntry({ status: "done", reportId: saved.reportId, note: saved.saveError });
                         return;
                     }
                 } catch (recoveryError) {
@@ -438,6 +528,7 @@ export default function AIPanel() {
                     status: 'error', stage: '클라이언트 수신 실패', error: message,
                 }).catch(() => { });
             }
+            failVaultEntry(message);
             
             setMessages((prev) => {
                 const updated = [...prev];
@@ -498,6 +589,11 @@ export default function AIPanel() {
                 : hasError
                     ? latestAssistant?.content.replace("죄송합니다. ", "") || "잠시 후 다시 시도해 주세요."
                     : "질의를 접수하면 진행 상태만 표시하고, 완성된 보고서는 새 창으로 열어드립니다.";
+    const draftSavedTime = query.trim() && vault.draft?.text === query
+        ? new Date(vault.draft.savedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })
+        : null;
+    // 좁은 화면에서는 입력창 테두리의 저장 표시가 단계 표시를 가리므로, 대기 상태 설명 줄에 대신 보여 준다.
+    const showDraftStatusInline = Boolean(draftSavedTime && vaultPersistOk && !loading && !isCompletedReport && !hasError && latestAssistant?.saveStatus !== "failed");
 
     const openLatestReport = () => {
         if (!latestAssistant || latestAssistantIndex < 0 || !isCompletedReport) return;
@@ -549,13 +645,20 @@ export default function AIPanel() {
                                     {loading && <span className="text-[10px] font-bold tabular-nums text-[#d7b77b]">{Math.round(statusProgress)}%</span>}
                                 </div>
                                 <h3 className="editorial-serif text-[16px] font-semibold leading-snug text-[#f3eee4]">{statusTitle}</h3>
-                                <p className="mt-1.5 max-w-xl text-[10px] leading-relaxed text-muted">{statusDescription}</p>
+                                <p className="mt-1.5 max-w-xl text-[10px] leading-relaxed text-muted">
+                                    {showDraftStatusInline ? (
+                                        <>
+                                            <span className="sm:hidden">작성 중인 질의는 이 기기에 자동 저장됩니다 · {draftSavedTime}</span>
+                                            <span className="hidden sm:inline">{statusDescription}</span>
+                                        </>
+                                    ) : statusDescription}
+                                </p>
                             </div>
                         </div>
 
                         <div>
                             <div className="h-1 overflow-hidden rounded-full bg-white/[0.07]">
-                                <motion.div className={`h-full rounded-full ${hasError ? "bg-red-400" : isCompletedReport && !loading ? "bg-emerald-400" : "bg-[#d7b77b]"}`} animate={{ width: `${statusProgress}%` }} transition={{ duration: 0.45, ease: "easeOut" }} />
+                                <motion.div initial={false} className={`h-full rounded-full ${hasError ? "bg-red-400" : isCompletedReport && !loading ? "bg-emerald-400" : "bg-[#d7b77b]"}`} animate={{ width: `${statusProgress}%` }} transition={{ duration: 0.45, ease: "easeOut" }} />
                             </div>
                             <div className="mt-2 grid grid-cols-3 gap-2 text-[8px] font-bold uppercase tracking-[0.09em] text-muted">
                                 <span className={loading || isCompletedReport ? "text-[#d7b77b]" : ""}>질의 접수</span>
@@ -582,7 +685,19 @@ export default function AIPanel() {
                     </div>
             </div>
 
-            <div className="shrink-0 p-3.5 sm:p-4 bg-[#0d1728]/90 border-t border-white/10 backdrop-blur-md">
+            <div className="relative shrink-0 p-3.5 sm:p-4 bg-[#0d1728]/90 border-t border-white/10 backdrop-blur-md">
+                {query.trim() && (
+                    <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute -top-[7px] right-5 hidden sm:block rounded-full border px-2 py-px text-[8px] font-bold tracking-[0.04em] ${vaultPersistOk ? "border-white/10 bg-[#0d1728] text-[#d7b77b]/80" : "border-amber-300/25 bg-[#2a2213] text-amber-200"}`}
+                    >
+                        {!vaultPersistOk
+                            ? "이 브라우저는 저장이 막혀 있어 창을 닫으면 사라집니다"
+                            : draftSavedTime
+                                ? `이 기기에 자동 저장됨 · ${draftSavedTime}`
+                                : "저장 중…"}
+                    </span>
+                )}
                 <div className="flex gap-2 items-end">
                     <ImageUpload
                         onUpload={setSelectedImage}

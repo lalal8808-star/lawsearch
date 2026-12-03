@@ -1153,6 +1153,7 @@ async def update_generation_job(
 async def list_generation_jobs(
     recoverable: bool = False,
     limit: int = Query(default=10, ge=1, le=50),
+    summary: bool = False,
     current_user: User = Depends(auth.get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1178,7 +1179,8 @@ async def list_generation_jobs(
             )
         )
     rows = query.order_by(GenerationJob.created_at.desc()).limit(limit).all()
-    return {"items": [_serialize_job(row) for row in rows]}
+    # summary=true: 질의 보관함처럼 상태만 필요한 화면용. 보고서 본문(result)을 빼고 보낸다.
+    return {"items": [_serialize_job(row, include_result=not summary) for row in rows]}
 
 
 @app.get("/jobs/{job_id}")

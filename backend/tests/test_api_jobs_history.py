@@ -122,6 +122,12 @@ class JobsHistoryApiTest(unittest.TestCase):
         self.assertEqual(recoverable.status_code, 200)
         self.assertIn(job_id, [item["id"] for item in recoverable.json()["items"]])
 
+        summary = self.client.get("/jobs", params={"summary": True, "limit": 3})
+        self.assertEqual(summary.status_code, 200)
+        listed = next(item for item in summary.json()["items"] if item["id"] == job_id)
+        self.assertEqual(listed["query"], "변전공사 인허가 기준")
+        self.assertNotIn("result", listed)
+
     def _create_job(self):
         response = self.client.post("/jobs", json={"query": "질의", "kind": "consultation"})
         self.assertEqual(response.status_code, 200)

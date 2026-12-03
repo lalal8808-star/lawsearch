@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 import api from "@/utils/api";
+import { QUERY_VAULT_PREFIX, SIGNED_OUT_EVENT } from "@/utils/query-vault";
 
 import { supabase } from "@/utils/supabase";
 import { AuthChangeEvent, Session } from "@supabase/supabase-js";
@@ -173,7 +174,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const logout = async () => {
         // UI는 즉시 로그아웃 처리하고, Supabase 세션 삭제가 비정상적으로 지연돼도
         // 버튼이 영원히 멈추지 않도록 로컬 로그아웃에 시간 제한을 둔다.
+        window.dispatchEvent(new CustomEvent(SIGNED_OUT_EVENT));
         clearAuth();
+        // 질의 보관함은 직접 로그아웃할 때만 지운다(공용 기기 보호). 세션 만료로 인한
+        // 자동 정리(clearAuth)에서는 남겨 두어야 다시 로그인한 뒤 질의를 되찾을 수 있다.
+        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+            const key = localStorage.key(i);
+            if (key?.startsWith(QUERY_VAULT_PREFIX)) localStorage.removeItem(key);
+        }
         try {
             await Promise.race([
                 supabase.auth.signOut({ scope: "local" }),

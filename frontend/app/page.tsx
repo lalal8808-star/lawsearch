@@ -10,6 +10,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useCallback, useState } from "react";
 import AuthModal from "@/components/AuthModals";
 import LegalWatchModal from "@/components/LegalWatchModal";
+import QueryVault from "@/components/QueryVault";
 import api from "@/utils/api";
 import { useEffect } from "react";
 
@@ -140,7 +141,7 @@ export default function Home() {
             </div>
 
             {/* Intro - Second on mobile, aligned to the status panel on desktop */}
-            <section className="lg:col-span-5 lg:h-[340px] lg:flex lg:flex-col lg:justify-between order-2 lg:order-1">
+            <section className="lg:col-span-5 lg:h-[340px] lg:flex lg:flex-col lg:justify-between order-3 lg:order-1">
                 <motion.div
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -174,11 +175,16 @@ export default function Home() {
                 </div>
             </section>
 
-            <div className="lg:col-span-12 order-3">
-              <UploadSection />
+            {/* 질의 보관함 - 모바일에서는 입력 패널 바로 아래 */}
+            <div className="lg:col-span-12 order-2 lg:order-3 empty:hidden">
+              <QueryVault />
             </div>
 
             <div className="lg:col-span-12 order-4">
+              <UploadSection />
+            </div>
+
+            <div className="lg:col-span-12 order-5">
               <MobileHistory />
             </div>
           </div>
