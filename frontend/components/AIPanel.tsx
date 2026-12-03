@@ -1,16 +1,22 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
-import { Send, Bot, Scale, FileText, X, AlertTriangle, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
+import { Send, Bot, Scale, FileText, X, AlertTriangle, CheckCircle2, AlertCircle, Loader2, ClipboardList } from "lucide-react";
 import api, { getAuthToken } from "@/utils/api";
 import axios from "axios";
 import { useAuth } from "@/context/AuthContext";
 import ImageUpload from "./ImageUpload";
+import CompletionAlertToggle from "./CompletionAlertToggle";
+import FactSheetModal from "./FactSheetModal";
 import { isStructuredReport, streamingProgress, usagePercent } from "@/utils/generation";
 import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
 import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, withDraft, withEntryUpdate, withSent } from "@/utils/query-vault";
 import { useQueryVault, vaultUserKey } from "@/utils/use-query-vault";
+import { announceCompletion } from "@/utils/completion-alerts";
+import { ANALYSIS_TAG, analysisReportQuery, analysisToMarkdown, normalizeAnalysis } from "@/utils/contract-analysis";
+import { factSheetKey } from "@/utils/fact-sheet";
 
 type ChatMessage = {
     role: string;
@@ -24,6 +30,18 @@ type ChatMessage = {
     saveError?: string;
     jobId?: string;
     visionData?: any;
+    /** 히스토리에 저장할 질의 제목(계약서 분석은 파일명으로 만든다). */
+    reportQuery?: string;
+};
+
+const SAVE_FAILED_MESSAGE = "히스토리 저장에 실패했습니다. 보고서는 보존되며 다시 저장할 수 있습니다.";
+const SAVE_UNAUTHORIZED_MESSAGE = "로그인이 만료되어 저장하지 못했습니다. 다시 로그인한 뒤 재시도해 주세요.";
+const JOB_CLAIM_TIMEOUT_MS = 15000;
+
+/** 알림 본문에 넣을 질의 앞부분(첫 줄, 80자). */
+const previewText = (text: string) => {
+    const firstLine = text.trim().split("\n")[0] || "";
+    return firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine;
 };
 
 export default function AIPanel() {
@@ -46,9 +64,32 @@ export default function AIPanel() {
     const restoredVaultKeyRef = useRef<string | null>(null);
     const latestQueryRef = useRef(query);
     const signedOutRef = useRef(false);
+    // 보관함·도우미가 마지막으로 넣은 질의. 사용자가 고치지 않았으면 바꿀 때 묻지 않는다.
+    const lastAppliedQueryRef = useRef<string | null>(null);
+    const [factSheetOpen, setFactSheetOpen] = useState(false);
+    const closeFactSheet = useCallback(() => setFactSheetOpen(false), []);
 
     useEffect(() => {
         setMounted(true);
+    }, []);
+
+    /** 질의문을 입력창에 넣는다. 작성 중인 다른 내용이 있으면 먼저 묻는다. 넣었으면 true. */
+    const applyQueryText = useCallback((text: string, sourceLabel: string) => {
+        const current = latestQueryRef.current.trim();
+        const replacesWork = current
+            && !text.includes(current)
+            && current !== lastAppliedQueryRef.current?.trim();
+        if (replacesWork && !window.confirm(`입력창에 작성 중인 내용이 있습니다. ${sourceLabel}로 바꿀까요?\n(지금 내용은 보관함에 남지 않습니다)`)) return false;
+        lastAppliedQueryRef.current = text;
+        setQuery(text);
+        textareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        window.setTimeout(() => {
+            const textarea = textareaRef.current;
+            if (!textarea) return;
+            textarea.focus();
+            textarea.setSelectionRange(text.length, text.length);
+        }, 50);
+        return true;
     }, []);
 
     // 저장된 작성 중 질의를 입력창에 되살린다(이미 입력 중인 내용이 있으면 덮지 않는다).
@@ -92,22 +133,11 @@ export default function AIPanel() {
     useEffect(() => {
         const onLoad = (event: Event) => {
             const text = (event as CustomEvent<{ text?: string }>).detail?.text;
-            if (!text) return;
-            const current = latestQueryRef.current;
-            if (current.trim() && current.trim() !== text.trim()
-                && !window.confirm("입력창에 작성 중인 내용이 있습니다. 보관된 질의로 바꿀까요?\n(지금 내용은 보관함에 남지 않습니다)")) return;
-            setQuery(text);
-            textareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-            window.setTimeout(() => {
-                const textarea = textareaRef.current;
-                if (!textarea) return;
-                textarea.focus();
-                textarea.setSelectionRange(text.length, text.length);
-            }, 50);
+            if (text) applyQueryText(text, "보관된 질의");
         };
         window.addEventListener(LOAD_QUERY_EVENT, onLoad);
         return () => window.removeEventListener(LOAD_QUERY_EVENT, onLoad);
-    }, []);
+    }, [applyQueryText]);
 
     // Auto-expand textarea
     useEffect(() => {
@@ -180,7 +210,7 @@ export default function AIPanel() {
             localStorage.setItem(pendingKey, JSON.stringify(report));
             localStorage.setItem("jonglaw_pending_report_latest", pendingKey);
         }
-        window.open(realId ? `/report?id=${realId}` : generationJobId ? `/report?id=${encodeURIComponent(generationJobId)}` : "/report", "_blank");
+        return window.open(realId ? `/report?id=${realId}` : generationJobId ? `/report?id=${encodeURIComponent(generationJobId)}` : "/report", "_blank");
     };
 
     const persistAndOpenGeneratedReport = async (
@@ -244,36 +274,48 @@ export default function AIPanel() {
             window.dispatchEvent(new CustomEvent('report-generated'));
         } catch (saveErr: any) {
             console.error('Failed to save report to history', saveErr);
-            saveError = saveErr.response?.status === 401
-                ? "로그인이 만료되어 저장하지 못했습니다. 다시 로그인한 뒤 재시도해 주세요."
-                : "히스토리 저장에 실패했습니다. 보고서는 보존되며 다시 저장할 수 있습니다.";
+            saveError = saveErr.response?.status === 401 ? SAVE_UNAUTHORIZED_MESSAGE : SAVE_FAILED_MESSAGE;
             setMessages((previous) => previous.map((message) => message.jobId === jobId
                 ? { ...message, saveStatus: "failed", saveError }
                 : message));
         }
 
-        openReportWindow(
+        const reopen = () => openReportWindow(
             reportQuery, answer, sources, engine, [], realId, undefined,
             clientRequestId, realId ? "saved" : "failed", jobId
         );
+        const reportWindow = reopen();
+        // 다른 탭에 가 있던 사용자에게 알린다. 백그라운드에서는 새 창이 막힐 수 있어 알림을 누르면 다시 연다.
+        announceCompletion({
+            title: realId ? "법률 검토 보고서가 완성되었습니다" : "보고서가 완성되었습니다 · 저장 확인 필요",
+            tabLabel: "보고서 완성",
+            body: previewText(reportQuery),
+            tag: `report-${jobId}`,
+            onClick: () => {
+                if (reportWindow && !reportWindow.closed) reportWindow.focus();
+                else reopen();
+            },
+        });
         return { reportId: realId, saveError };
     };
 
     const retryReportSave = async (messageIndex: number) => {
         const msg = messages[messageIndex];
-        if (!msg || msg.intent !== "REPORT" || msg.saveStatus === "saving") return;
+        if (!msg || (msg.intent !== "REPORT" && msg.intent !== "VISION_ANALYSIS") || msg.saveStatus === "saving") return;
         const clientRequestId = msg.clientRequestId || crypto.randomUUID();
         setMessages(prev => prev.map((m, i) => i === messageIndex
             ? { ...m, clientRequestId, saveStatus: "saving", saveError: undefined }
             : m));
         try {
             const saveRes = await api.post('/history', {
-                query: messages[messageIndex - 1]?.content || "질의 사항",
+                query: msg.reportQuery || messages[messageIndex - 1]?.content || "질의 사항",
                 answer: msg.content,
                 engine: msg.engine || GENERATION_MODEL_LABEL,
                 sources: msg.sources || [],
                 client_request_id: clientRequestId,
                 generation_job_id: msg.jobId,
+                // 계약서 분석은 분석 화면을 다시 그릴 수 있게 구조화된 결과도 함께 저장한다.
+                ...(msg.intent === "VISION_ANALYSIS" && msg.visionData ? { analysis: msg.visionData, tags: [ANALYSIS_TAG] } : {}),
             });
             const reportId = saveRes.data?.id;
             if (!reportId) throw new Error("저장된 보고서 ID를 받지 못했습니다.");
@@ -288,9 +330,7 @@ export default function AIPanel() {
             if (msg.jobId) await api.patch(`/jobs/${msg.jobId}`, { status: 'complete', stage: '보고서 저장 완료', progress: 100, report_id: reportId });
             window.dispatchEvent(new CustomEvent('report-generated'));
         } catch (error: any) {
-            const reason = error.response?.status === 401
-                ? "로그인이 만료되어 저장하지 못했습니다. 다시 로그인한 뒤 재시도해 주세요."
-                : "히스토리 저장에 실패했습니다. 보고서는 보존되며 다시 저장할 수 있습니다.";
+            const reason = error.response?.status === 401 ? SAVE_UNAUTHORIZED_MESSAGE : SAVE_FAILED_MESSAGE;
             setMessages(prev => prev.map((m, i) => i === messageIndex
                 ? { ...m, clientRequestId, saveStatus: "failed", saveError: reason }
                 : m));
@@ -343,6 +383,14 @@ export default function AIPanel() {
             settleVaultEntry({ status: "failed", note });
             setQuery((current) => current.trim() ? current : typedQuery);
         };
+        const analyzing = Boolean(selectedImage);
+        // 다른 탭에 가 있던 사용자에게 실패도 알린다(화면을 보고 있으면 아무것도 하지 않음).
+        const announceFailure = (message: string) => announceCompletion({
+            title: analyzing ? "계약서 분석을 마치지 못했습니다" : "보고서를 만들지 못했습니다",
+            tabLabel: "오류",
+            body: vaultEntryId && !message.includes("보관함") ? `${message} 질의는 보관함에 남아 있습니다.` : message,
+            tag: `failed-${vaultEntryId || Date.now()}`,
+        });
         const userMsg = { role: "user", content: currentQuery };
         setMessages((prev) => [...prev, userMsg]);
         setQuery("");
@@ -352,9 +400,10 @@ export default function AIPanel() {
 
         try {
             if (selectedImage) {
+                const fileName = selectedImage.name;
                 const formData = new FormData();
                 formData.append("file", selectedImage);
-                if (query.trim()) formData.append("description", query.trim());
+                if (typedQuery) formData.append("description", typedQuery);
 
                 const token = await getAuthToken(); // 항상 갱신된 세션 토큰 사용
                 const res = await axios.post(`/api/analyze`, formData, {
@@ -362,18 +411,65 @@ export default function AIPanel() {
                     signal: controller.signal
                 });
 
-                const assistantMsg = {
+                // 서버가 분석 결과를 히스토리에 저장하고 보고서 ID를 돌려준다(새로고침해도 남는다).
+                const data = res.data || {};
+                const analysis = normalizeAnalysis(data.analysis ?? data);
+                if (!analysis) throw new Error("분석 결과를 읽지 못했습니다. 다시 시도해 주세요.");
+                const jobId: string | undefined = typeof data.generation_job_id === "string" ? data.generation_job_id : undefined;
+                const reportQuery: string = typeof data.report_query === "string" && data.report_query ? data.report_query : analysisReportQuery(fileName, typedQuery);
+                const reportAnswer: string = typeof data.report_answer === "string" && data.report_answer ? data.report_answer : analysisToMarkdown(analysis);
+                const clientRequestId = jobId || crypto.randomUUID();
+                let reportId: number | undefined = Number.isInteger(data.report_id) ? data.report_id : undefined;
+                let saveError: string | undefined;
+                if (!reportId) {
+                    // 서버 쪽 저장이 실패했으면 여기서 한 번 더 저장한다.
+                    try {
+                        const saveRes = await api.post('/history', {
+                            query: reportQuery,
+                            answer: reportAnswer,
+                            engine: GENERATION_MODEL_LABEL,
+                            sources: [],
+                            client_request_id: clientRequestId,
+                            generation_job_id: jobId,
+                            analysis,
+                            tags: [ANALYSIS_TAG],
+                        });
+                        reportId = Number.isInteger(saveRes.data?.id) ? saveRes.data.id : undefined;
+                        if (!reportId) throw new Error("저장된 보고서 ID를 받지 못했습니다.");
+                    } catch (saveErr: any) {
+                        console.error("Failed to save contract analysis to history", saveErr);
+                        saveError = saveErr.response?.status === 401 ? SAVE_UNAUTHORIZED_MESSAGE : SAVE_FAILED_MESSAGE;
+                    }
+                }
+
+                setMessages((prev) => [...prev, {
                     role: "assistant",
-                    content: `${selectedImage.name} 분석 결과입니다.`,
-                    visionData: res.data,
+                    content: reportAnswer,
+                    visionData: analysis,
                     intent: "VISION_ANALYSIS",
-                    engine: GENERATION_MODEL_LABEL
-                };
-                setMessages((prev) => [...prev, assistantMsg]);
+                    engine: GENERATION_MODEL_LABEL,
+                    reportId,
+                    reportQuery,
+                    jobId,
+                    clientRequestId,
+                    saveStatus: reportId ? "saved" : "failed",
+                    saveError,
+                }]);
                 setSelectedImage(null); // Clear after send
-                settleVaultEntry({ status: "done" });
+                if (reportId) window.dispatchEvent(new CustomEvent('report-generated'));
+                settleVaultEntry({ status: "done", reportId, note: saveError });
+                announceCompletion({
+                    title: reportId ? "계약서 분석이 완료되었습니다" : "계약서 분석 완료 · 저장 확인 필요",
+                    tabLabel: "분석 완료",
+                    body: previewText(fileName),
+                    tag: `analysis-${clientRequestId}`,
+                });
             } else {
-                const jobRes = await api.post('/jobs', { query: currentQuery, kind: 'consultation', model: GENERATION_MODEL });
+                // 서버가 응답하지 않으면 '요청 등록 중'에 오래 멈추지 않도록 15초에서 끊는다.
+                const jobRes = await api.post('/jobs', { query: currentQuery, kind: 'consultation', model: GENERATION_MODEL }, {
+                    timeout: JOB_CLAIM_TIMEOUT_MS,
+                    signal: controller.signal,
+                });
                 const jobId: string = jobRes.data.id;
                 activeJobId = jobId;
                 settleVaultEntry({ jobId });
@@ -399,6 +495,7 @@ export default function AIPanel() {
                     if (response.status === 401) {
                         setMessages((prev) => prev.slice(0, -1)); // 401 오류 시 방금 추가된 빈 버블 제거
                         failVaultEntry("로그인이 만료되어 보내지 못했습니다. 다시 로그인한 뒤 보내 주세요.");
+                        announceFailure("로그인이 만료되었습니다. 다시 로그인한 뒤 보내 주세요.");
                         handle401Error();
                         return;
                     }
@@ -494,14 +591,18 @@ export default function AIPanel() {
             
             if (error.response?.status === 401 || error.status === 401) {
                 failVaultEntry("로그인이 만료되어 보내지 못했습니다. 다시 로그인한 뒤 보내 주세요.");
+                announceFailure("로그인이 만료되었습니다. 다시 로그인한 뒤 보내 주세요.");
                 handle401Error();
                 return;
             }
-            
+
             const detail = error.response?.data?.detail || error.response?.data?.error || error.message;
-            const message = !error.response && (error.message === "Network Error" || error.message === "Failed to fetch" || error.message === "Load failed")
-                ? "서버에 연결하지 못했습니다. 질의는 보관함에 저장되어 있으니 잠시 후 다시 보내 주세요."
-                : typeof detail === "string" ? detail : "서버 통신 중 오류가 발생했습니다.";
+            const timedOut = !error.response && (error.code === "ETIMEDOUT" || (error.code === "ECONNABORTED" && /timeout/i.test(error.message || "")));
+            const message = timedOut
+                ? `서버가 ${JOB_CLAIM_TIMEOUT_MS / 1000}초 안에 응답하지 않아 요청을 시작하지 못했습니다. 질의는 보관함에 저장되어 있으니 잠시 후 다시 보내 주세요.`
+                : !error.response && (error.message === "Network Error" || error.message === "Failed to fetch" || error.message === "Load failed")
+                    ? "서버에 연결하지 못했습니다. 질의는 보관함에 저장되어 있으니 잠시 후 다시 보내 주세요."
+                    : typeof detail === "string" ? detail : "서버 통신 중 오류가 발생했습니다.";
             // 모바일 Safari/PWA가 응답 스트림만 끊는 경우 서버에는 완성본이 남아 있다.
             // 실패로 덮어쓰기 전에 서버 작업을 조회해 완성본을 히스토리에 저장하고 연다.
             if (activeJobId) {
@@ -529,6 +630,7 @@ export default function AIPanel() {
                 }).catch(() => { });
             }
             failVaultEntry(message);
+            announceFailure(message);
             
             setMessages((prev) => {
                 const updated = [...prev];
@@ -598,7 +700,7 @@ export default function AIPanel() {
     const openLatestReport = () => {
         if (!latestAssistant || latestAssistantIndex < 0 || !isCompletedReport) return;
         openReportWindow(
-            latestQuery || "질의 사항",
+            latestAssistant.reportQuery || latestQuery || "질의 사항",
             latestAssistant.content,
             latestAssistant.sources || [],
             latestAssistant.engine,
@@ -614,7 +716,7 @@ export default function AIPanel() {
     if (!mounted) return <div className="flex-1 editorial-chat animate-pulse" />;
 
     return (
-        <div className="flex flex-col h-full editorial-chat overflow-hidden">
+        <div className="flex flex-1 flex-col editorial-chat overflow-hidden">
             <div className="shrink-0 px-5 py-4 border-b border-white/10 bg-white/[0.025] flex items-center justify-between">
                 <div className="flex items-center gap-3">
                     <div className="w-9 h-9 bg-[#d7b77b]/10 border border-[#d7b77b]/25 rounded-lg flex items-center justify-center">
@@ -625,16 +727,19 @@ export default function AIPanel() {
                         <span className="text-[8px] text-[#d7b77b]/80 font-bold uppercase tracking-[0.17em] mt-1">Counsel Workspace</span>
                     </div>
                 </div>
-                {usage && (
-                    <div className="text-right" title={`이번 달 ${Number(usage.total_tokens || 0).toLocaleString()} / ${Number(usage.token_limit || 0).toLocaleString()} 토큰`}>
-                        <p className="text-[8px] font-bold text-muted uppercase tracking-[0.12em]">Monthly AI</p>
-                        <p className="text-[10px] font-semibold text-[#d7b77b]">{usagePercent(usage.total_tokens || 0, usage.token_limit || 0)}% 사용</p>
-                    </div>
-                )}
+                <div className="flex items-center gap-3">
+                    <CompletionAlertToggle />
+                    {usage && (
+                        <div className="text-right" title={`이번 달 ${Number(usage.total_tokens || 0).toLocaleString()} / ${Number(usage.token_limit || 0).toLocaleString()} 토큰`}>
+                            <p className="text-[8px] font-bold text-muted uppercase tracking-[0.12em]">Monthly AI</p>
+                            <p className="text-[10px] font-semibold text-[#d7b77b]">{usagePercent(usage.total_tokens || 0, usage.token_limit || 0)}% 사용</p>
+                        </div>
+                    )}
+                </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-hidden px-5 py-4 sm:px-6" aria-live="polite">
-                    <div className="flex h-full min-h-0 flex-col justify-between gap-3">
+            <div className="flex flex-1 flex-col px-5 py-4 sm:px-6" aria-live="polite">
+                    <div className="flex flex-1 flex-col justify-between gap-3">
                         <div className="flex items-start gap-4">
                             <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${hasError ? "border-red-400/25 bg-red-400/10 text-red-300" : isCompletedReport && !loading ? "border-emerald-300/25 bg-emerald-300/10 text-emerald-300" : "border-[#d7b77b]/20 bg-[#d7b77b]/[0.07] text-[#d7b77b]"}`}>
                                 {loading ? <Loader2 size={20} className="animate-spin" /> : isCompletedReport ? <CheckCircle2 size={20} /> : hasError ? <AlertCircle size={20} /> : <Bot size={20} />}
@@ -681,7 +786,12 @@ export default function AIPanel() {
                                 )}
                             </div>
                         )}
-                        {loading && <button type="button" onClick={handleCancel} aria-label="보고서 생성 취소" className="self-end text-[9px] font-bold text-muted transition-colors hover:text-white"><X size={12} className="mr-1 inline" />생성 취소</button>}
+                        {loading && (
+                            <div className="flex items-center justify-between gap-3">
+                                <CompletionAlertToggle variant="inline" />
+                                <button type="button" onClick={handleCancel} aria-label="보고서 생성 취소" className="ml-auto text-[9px] font-bold text-muted transition-colors hover:text-white"><X size={12} className="mr-1 inline" />생성 취소</button>
+                            </div>
+                        )}
                     </div>
             </div>
 
@@ -704,11 +814,22 @@ export default function AIPanel() {
                         onClear={() => setSelectedImage(null)}
                         busy={loading}
                     />
+                    {/* 사실관계 입력 도우미: 쓰고 싶을 때만 여는 선택 기능. */}
+                    <button
+                        type="button"
+                        onClick={() => setFactSheetOpen(true)}
+                        aria-label="사실관계 입력 도우미"
+                        aria-haspopup="dialog"
+                        title="사실관계 입력 도우미 · 칸을 채우면 검토 질의로 정리해 드립니다"
+                        className="w-11 h-11 shrink-0 flex items-center justify-center bg-white/5 border border-white/10 rounded-xl hover:bg-white/10 transition-all text-muted hover:text-primary active:scale-95"
+                    >
+                        <ClipboardList size={19} />
+                    </button>
                     <textarea
                         ref={textareaRef}
                         rows={1}
                         className="editorial-input flex-1 rounded-[10px] px-4 py-3 text-sm focus:outline-none placeholder:text-white/30 resize-none min-h-[44px] max-h-[112px] custom-scrollbar leading-relaxed"
-                        placeholder={selectedImage ? (window.innerWidth < 640 ? "이미지 설명 입력..." : "이미지 분석을 위한 설명을 입력하거나(선택), 전송 버튼을 눌러주세요...") : "법률 질문을 입력해보세요..."}
+                        placeholder={selectedImage ? (window.innerWidth < 640 ? "설명 입력(선택)" : "이미지 분석을 위한 설명을 입력하거나(선택), 전송 버튼을 눌러주세요...") : window.innerWidth < 640 ? "법률 질문 입력..." : "법률 질문을 입력해보세요..."}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         onKeyDown={(e) => {
@@ -728,6 +849,16 @@ export default function AIPanel() {
                     </button>
                 </div>
             </div>
+            {/* 입력 바의 backdrop-blur가 fixed 요소의 기준이 되므로 body에 띄운다. */}
+            {factSheetOpen && createPortal(
+                <FactSheetModal
+                    storageKey={factSheetKey(vaultUserKey(user))}
+                    initialQuestion={query}
+                    onClose={closeFactSheet}
+                    onInsert={(text) => applyQueryText(text, "정리한 질의")}
+                />,
+                document.body
+            )}
         </div >
     );
 }

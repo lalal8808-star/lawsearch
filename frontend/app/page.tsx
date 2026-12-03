@@ -135,8 +135,8 @@ export default function Home() {
 
         <div className="flex-1 overflow-y-auto custom-scrollbar">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-7 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-x-7 gap-y-8 lg:gap-x-10 lg:gap-y-7 items-start">
-            {/* Compact report-status panel - First on mobile */}
-            <div className="lg:col-span-7 h-[340px] order-1 lg:order-2">
+            {/* Compact report-status panel - First on mobile. 여러 줄 질의를 쓰면 입력창과 함께 늘어난다 */}
+            <div className="lg:col-span-7 min-h-[340px] flex flex-col order-1 lg:order-2">
               <AIPanel />
             </div>
 
