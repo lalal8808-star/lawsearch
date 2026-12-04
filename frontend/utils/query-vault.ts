@@ -150,6 +150,17 @@ export function withEntryUpdate(
     };
 }
 
+/** 이 기기에서 보낸 뒤 아직 결과를 화면에 띄우지 못한(완료가 아닌) 질의의 서버 작업 ID. */
+export function unsettledJobIds(vault: QueryVault): Set<string> {
+    return new Set(vault.entries.flatMap((entry) => entry.status !== "done" && entry.jobId ? [entry.jobId] : []));
+}
+
+/** 서버 작업 ID로 찾은 미완료 기록을 완료로 바꾼다(새로고침 뒤 서버에 남은 답변을 띄웠을 때). */
+export function withJobDone(vault: QueryVault, jobId: string, now: number): QueryVault {
+    const entry = vault.entries.find((item) => item.jobId === jobId && item.status !== "done");
+    return entry ? withEntryUpdate(vault, entry.id, { status: "done", note: undefined }, now) : vault;
+}
+
 export function withoutItem(vault: QueryVault, item: Pick<VaultItem, "source" | "entryId" | "jobId">): QueryVault {
     if (item.source === "server" && item.jobId) {
         const dismissed = [item.jobId, ...vault.dismissedJobIds.filter((id) => id !== item.jobId)].slice(0, MAX_DISMISSED);
