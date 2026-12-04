@@ -65,5 +65,8 @@ export function useQueryVault(userKey: string) {
         return next;
     }, [key]);
 
-    return { vault, update, persistOk: !memoryVaults.has(key), ready, key };
+    /** 호출하는 시점에 저장된 보관함(비동기 콜백에서 렌더 당시의 값 대신 쓴다). */
+    const read = useCallback(() => readSnapshot(key), [key]);
+
+    return { vault, update, read, persistOk: !memoryVaults.has(key), ready, key };
 }

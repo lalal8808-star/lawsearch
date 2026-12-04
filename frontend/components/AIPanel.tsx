@@ -1,18 +1,18 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
-import { Send, Bot, Scale, FileText, X, AlertTriangle, CheckCircle2, AlertCircle, Loader2, ClipboardList } from "lucide-react";
+import { Send, Bot, Scale, FileText, X, AlertTriangle, CheckCircle2, AlertCircle, Loader2, ClipboardList, MessageSquareText, ChevronUp } from "lucide-react";
 import api, { getAuthToken } from "@/utils/api";
 import axios from "axios";
 import { useAuth } from "@/context/AuthContext";
 import ImageUpload from "./ImageUpload";
 import CompletionAlertToggle from "./CompletionAlertToggle";
 import FactSheetModal from "./FactSheetModal";
-import { isStructuredReport, streamingProgress, usagePercent } from "@/utils/generation";
+import { isStructuredReport, pickRecoverableJob, plainAnswerText, streamingProgress, usagePercent } from "@/utils/generation";
 import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
-import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, withDraft, withEntryUpdate, withSent } from "@/utils/query-vault";
+import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, unsettledJobIds, withDraft, withEntryUpdate, withJobDone, withSent } from "@/utils/query-vault";
 import { useQueryVault, vaultUserKey } from "@/utils/use-query-vault";
 import { announceCompletion } from "@/utils/completion-alerts";
 import { ANALYSIS_TAG, analysisReportQuery, analysisToMarkdown, normalizeAnalysis } from "@/utils/contract-analysis";
@@ -60,7 +60,7 @@ export default function AIPanel() {
     // 답변 스트림을 받기 시작하면 받은 분량 자체가 진행 신호이므로 서버 폴링 값으로 덮어쓰지 않는다.
     const streamingRef = useRef(false);
     // 질의 보관함: 입력 중인 질의와 보낸 질의를 이 기기에 저장해 서버 오류·창 닫힘에도 잃지 않게 한다.
-    const { vault, update: updateVault, persistOk: vaultPersistOk, ready: vaultReady, key: vaultStorageKey } = useQueryVault(vaultUserKey(user));
+    const { vault, update: updateVault, read: readVaultNow, persistOk: vaultPersistOk, ready: vaultReady, key: vaultStorageKey } = useQueryVault(vaultUserKey(user));
     const restoredVaultKeyRef = useRef<string | null>(null);
     const latestQueryRef = useRef(query);
     const signedOutRef = useRef(false);
@@ -68,6 +68,9 @@ export default function AIPanel() {
     const lastAppliedQueryRef = useRef<string | null>(null);
     const [factSheetOpen, setFactSheetOpen] = useState(false);
     const closeFactSheet = useCallback(() => setFactSheetOpen(false), []);
+    // 보고서가 아닌 일반 답변은 패널 안에 펼쳐 보여 준다. 접어 두면 다음 질의를 보낼 때 다시 펼친다.
+    const [answerCollapsed, setAnswerCollapsed] = useState(false);
+    const answerRegionId = useId();
 
     useEffect(() => {
         setMounted(true);
@@ -170,23 +173,36 @@ export default function AIPanel() {
         if (!user) return;
         api.get('/usage').then((res) => setUsage(res.data)).catch(() => { });
         api.get('/jobs', { params: { recoverable: true, limit: 3 } }).then((res) => {
-            const recoverable = (res.data?.items || []).find((job: any) => job.result && !job.report_id);
-            if (!recoverable) return;
+            // 결과가 있고 히스토리에 없는 작업에는 일반 답변도 섞여 있다(일반 답변은 저장하지 않는다).
+            // 보관함에서 아직 '완료'가 아닌 질의는 이 기기에서 결과를 띄우지 못한 것이므로 그 답변만 되살린다.
+            const jobs: any[] = Array.isArray(res.data?.items) ? res.data.items : [];
+            const recovered = pickRecoverableJob(jobs, unsettledJobIds(readVaultNow()));
+            if (!recovered) return;
+            const { job } = recovered;
+            const isAnswer = recovered.kind === "answer";
+            if (isAnswer) updateVault((current) => withJobDone(current, job.id, Date.now()));
             setMessages((prev) => {
-                if (prev.some((msg) => msg.jobId === recoverable.id)) return prev;
+                if (prev.some((msg) => msg.jobId === job.id)) return prev;
+                const restored = {
+                    role: 'assistant', content: job.result, sources: job.sources || [],
+                    engine: job.model || GENERATION_MODEL_LABEL, jobId: job.id,
+                };
                 return [
                     ...prev,
-                    { role: 'user', content: recoverable.query },
-                    {
-                        role: 'assistant', content: recoverable.result, sources: recoverable.sources || [],
-                        intent: recoverable.intent || 'REPORT', engine: recoverable.model || GENERATION_MODEL_LABEL,
-                        clientRequestId: recoverable.id, jobId: recoverable.id,
-                        saveStatus: 'failed', saveError: '이전에 생성되었지만 히스토리에 저장되지 않은 보고서를 복구했습니다.',
-                    },
+                    { role: 'user', content: job.query },
+                    isAnswer
+                        ? { ...restored, intent: 'CHAT' }
+                        : {
+                            ...restored,
+                            // CHAT으로 분류됐지만 보고서로 작성된 답변도 다시 저장·열기 버튼이 보이도록 보고서로 둔다.
+                            intent: job.intent && job.intent !== 'CHAT' ? job.intent : 'REPORT',
+                            clientRequestId: job.id,
+                            saveStatus: 'failed', saveError: '이전에 생성되었지만 히스토리에 저장되지 않은 보고서를 복구했습니다.',
+                        },
                 ];
             });
         }).catch(() => { });
-    }, [user]);
+    }, [user, readVaultNow, updateVault]);
 
 
     const openReportWindow = (q: string, a: string, s: any[], e?: string, ch?: any[], realId?: number, visionData?: any, clientRequestId?: string, saveStatus?: "saved" | "failed", generationJobId?: string) => {
@@ -370,6 +386,7 @@ export default function AIPanel() {
         setLoading(true);
         setProgress(0);
         setLoadingStage("요청 등록 중...");
+        setAnswerCollapsed(false);
         const typedQuery = query.trim();
         const currentQuery = typedQuery || (selectedImage ? `${selectedImage.name} 분석 요청` : "");
         // 보낸 질의는 결과가 나올 때까지 보관함에 남긴다. 실패하면 입력창에도 되돌려 놓는다.
@@ -576,8 +593,15 @@ export default function AIPanel() {
                     const saved = await persistAndOpenGeneratedReport(currentQuery, assistantAnswer, sources, jobId);
                     settleVaultEntry({ status: "done", reportId: saved.reportId, note: saved.saveError });
                 } else {
+                    // 보고서가 아닌 일반 답변: 스트림으로 받은 답변 메시지를 상태 패널에 그대로 보여 준다.
                     setProgress(100);
                     settleVaultEntry({ status: "done" });
+                    announceCompletion({
+                        title: "답변이 도착했습니다",
+                        tabLabel: "답변 도착",
+                        body: previewText(currentQuery),
+                        tag: `answer-${jobId}`,
+                    });
                 }
             }
 
@@ -672,30 +696,42 @@ export default function AIPanel() {
 
     const isCompletedReport = Boolean(latestAssistant && (latestAssistant.intent === "REPORT" || latestAssistant.intent === "VISION_ANALYSIS"));
     const hasError = Boolean(latestAssistant?.content?.startsWith("죄송합니다. 오류가 발생했습니다"));
-    const statusProgress = loading ? Math.max(4, progress) : isCompletedReport ? 100 : 0;
+    // 보고서가 아닌 일반 답변(intent CHAT)을 끝까지 받은 상태. 취소 안내·오류 문구에는 intent가 없고,
+    // 히스토리 저장 흐름을 탄 메시지(saveStatus)는 보고서로 다룬다.
+    const answerText = !loading && latestAssistant?.intent && !latestAssistant.saveStatus && !isCompletedReport && !hasError
+        ? plainAnswerText(latestAssistant.content)
+        : "";
+    const isCompletedAnswer = Boolean(answerText);
+    const answerOpen = isCompletedAnswer && !answerCollapsed;
+    const isCompleted = isCompletedReport || isCompletedAnswer;
+    const statusProgress = loading ? Math.max(4, progress) : isCompleted ? 100 : 0;
     const statusTitle = loading
         ? (loadingStage || "보고서 작성 중")
         : latestAssistant?.saveStatus === "failed"
             ? "보고서 생성 완료 · 저장 확인 필요"
             : isCompletedReport
                 ? "법률 검토 보고서가 완성되었습니다"
-                : hasError
-                    ? "보고서 생성 중 오류가 발생했습니다"
-                    : "검토할 사안을 입력해 주세요";
+                : isCompletedAnswer
+                    ? "답변이 도착했습니다"
+                    : hasError
+                        ? "보고서 생성 중 오류가 발생했습니다"
+                        : "검토할 사안을 입력해 주세요";
     const statusDescription = loading
         ? "최신 법령·판례와 관련 자료를 대조하여 보고서를 구성하고 있습니다."
         : latestAssistant?.saveStatus === "failed"
             ? (latestAssistant.saveError || "보고서는 보존되어 있으며 히스토리 저장을 다시 시도할 수 있습니다.")
             : isCompletedReport
                 ? "상세 검토 결과는 별도의 보고서 창에서 확인할 수 있습니다."
-                : hasError
-                    ? latestAssistant?.content.replace("죄송합니다. ", "") || "잠시 후 다시 시도해 주세요."
-                    : "질의를 접수하면 진행 상태만 표시하고, 완성된 보고서는 새 창으로 열어드립니다.";
+                : isCompletedAnswer
+                    ? "보고서 형식이 아닌 일반 답변입니다. 검토 보고서가 필요하면 사실관계를 더해 다시 질의해 주세요."
+                    : hasError
+                        ? latestAssistant?.content.replace("죄송합니다. ", "") || "잠시 후 다시 시도해 주세요."
+                        : "질의를 접수하면 진행 상태만 표시하고, 완성된 보고서는 새 창으로 열어드립니다.";
     const draftSavedTime = query.trim() && vault.draft?.text === query
         ? new Date(vault.draft.savedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })
         : null;
     // 좁은 화면에서는 입력창 테두리의 저장 표시가 단계 표시를 가리므로, 대기 상태 설명 줄에 대신 보여 준다.
-    const showDraftStatusInline = Boolean(draftSavedTime && vaultPersistOk && !loading && !isCompletedReport && !hasError && latestAssistant?.saveStatus !== "failed");
+    const showDraftStatusInline = Boolean(draftSavedTime && vaultPersistOk && !loading && !isCompleted && !hasError && latestAssistant?.saveStatus !== "failed");
 
     const openLatestReport = () => {
         if (!latestAssistant || latestAssistantIndex < 0 || !isCompletedReport) return;
@@ -741,8 +777,8 @@ export default function AIPanel() {
             <div className="flex flex-1 flex-col px-5 py-4 sm:px-6" aria-live="polite">
                     <div className="flex flex-1 flex-col justify-between gap-3">
                         <div className="flex items-start gap-4">
-                            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${hasError ? "border-red-400/25 bg-red-400/10 text-red-300" : isCompletedReport && !loading ? "border-emerald-300/25 bg-emerald-300/10 text-emerald-300" : "border-[#d7b77b]/20 bg-[#d7b77b]/[0.07] text-[#d7b77b]"}`}>
-                                {loading ? <Loader2 size={20} className="animate-spin" /> : isCompletedReport ? <CheckCircle2 size={20} /> : hasError ? <AlertCircle size={20} /> : <Bot size={20} />}
+                            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${hasError ? "border-red-400/25 bg-red-400/10 text-red-300" : isCompleted && !loading ? "border-emerald-300/25 bg-emerald-300/10 text-emerald-300" : "border-[#d7b77b]/20 bg-[#d7b77b]/[0.07] text-[#d7b77b]"}`}>
+                                {loading ? <Loader2 size={20} className="animate-spin" /> : isCompletedReport ? <CheckCircle2 size={20} /> : isCompletedAnswer ? <MessageSquareText size={20} /> : hasError ? <AlertCircle size={20} /> : <Bot size={20} />}
                             </div>
                             <div className="min-w-0 flex-1">
                                 <div className="mb-1 flex items-center justify-between gap-3">
@@ -763,12 +799,12 @@ export default function AIPanel() {
 
                         <div>
                             <div className="h-1 overflow-hidden rounded-full bg-white/[0.07]">
-                                <motion.div initial={false} className={`h-full rounded-full ${hasError ? "bg-red-400" : isCompletedReport && !loading ? "bg-emerald-400" : "bg-[#d7b77b]"}`} animate={{ width: `${statusProgress}%` }} transition={{ duration: 0.45, ease: "easeOut" }} />
+                                <motion.div initial={false} className={`h-full rounded-full ${hasError ? "bg-red-400" : isCompleted && !loading ? "bg-emerald-400" : "bg-[#d7b77b]"}`} animate={{ width: `${statusProgress}%` }} transition={{ duration: 0.45, ease: "easeOut" }} />
                             </div>
                             <div className="mt-2 grid grid-cols-3 gap-2 text-[8px] font-bold uppercase tracking-[0.09em] text-muted">
-                                <span className={loading || isCompletedReport ? "text-[#d7b77b]" : ""}>질의 접수</span>
+                                <span className={loading || isCompleted ? "text-[#d7b77b]" : ""}>질의 접수</span>
                                 <span className={`text-center ${statusProgress >= 35 ? "text-[#d7b77b]" : ""}`}>근거 분석</span>
-                                <span className={`text-right ${statusProgress >= 85 || isCompletedReport ? "text-[#d7b77b]" : ""}`}>보고서 완성</span>
+                                <span className={`text-right ${statusProgress >= 85 || isCompleted ? "text-[#d7b77b]" : ""}`}>{isCompletedAnswer ? "답변 완료" : "보고서 완성"}</span>
                             </div>
                         </div>
 
@@ -784,6 +820,30 @@ export default function AIPanel() {
                                         <button type="button" onClick={openLatestReport} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#d7b77b] px-3 text-[9px] font-bold text-[#172239] transition-colors hover:bg-[#e1c58f]"><FileText size={12} /> 보고서 열기</button>
                                     </div>
                                 )}
+                                {isCompletedAnswer && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setAnswerCollapsed((collapsed) => !collapsed)}
+                                        aria-expanded={answerOpen}
+                                        aria-controls={answerRegionId}
+                                        className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[9px] font-bold transition-colors ${answerOpen ? "border border-white/10 bg-white/[0.05] text-[#eee8dc] hover:bg-white/10" : "bg-[#d7b77b] text-[#172239] hover:bg-[#e1c58f]"}`}
+                                    >
+                                        {answerOpen ? <><ChevronUp size={12} /> 답변 접기</> : <><MessageSquareText size={12} /> 답변 보기</>}
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                        {/* 보고서가 아닌 일반 답변: 패널이 지나치게 길어지지 않도록 높이를 제한하고 안에서 스크롤한다. */}
+                        {isCompletedAnswer && (
+                            <div
+                                id={answerRegionId}
+                                role="region"
+                                aria-label="AI 답변"
+                                tabIndex={0}
+                                hidden={!answerOpen}
+                                className="max-h-[min(14rem,40vh)] overflow-y-auto rounded-xl border border-white/[0.08] border-l-2 border-l-[#d7b77b]/60 bg-black/[0.18] px-3.5 py-3 text-[12.5px] leading-[1.75] text-[#ece6da] whitespace-pre-wrap break-keep [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d7b77b]/40"
+                            >
+                                {answerText}
                             </div>
                         )}
                         {loading && (
