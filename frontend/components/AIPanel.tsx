@@ -11,7 +11,7 @@ import ImageUpload from "./ImageUpload";
 import CompletionAlertToggle from "./CompletionAlertToggle";
 import FactSheetModal from "./FactSheetModal";
 import { isStructuredReport, pickRecoverableJob, plainAnswerText, streamingProgress, usagePercent } from "@/utils/generation";
-import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
+import { engineLabel, GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
 import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, unsettledJobIds, withDraft, withEntryUpdate, withJobDone, withSent } from "@/utils/query-vault";
 import { useQueryVault, vaultUserKey } from "@/utils/use-query-vault";
 import { announceCompletion } from "@/utils/completion-alerts";
@@ -185,7 +185,7 @@ export default function AIPanel() {
                 if (prev.some((msg) => msg.jobId === job.id)) return prev;
                 const restored = {
                     role: 'assistant', content: job.result, sources: job.sources || [],
-                    engine: job.model || GENERATION_MODEL_LABEL, jobId: job.id,
+                    engine: engineLabel(job.model || GENERATION_MODEL), jobId: job.id,
                 };
                 return [
                     ...prev,
@@ -641,7 +641,7 @@ export default function AIPanel() {
                             recoveredAnswer,
                             Array.isArray(recoveredJob.sources) ? recoveredJob.sources : [],
                             activeJobId,
-                            recoveredJob.model?.replace(/^openai\//, "") || GENERATION_MODEL_LABEL
+                            engineLabel(recoveredJob.model || GENERATION_MODEL)
                         );
                         settleVaultEntry({ status: "done", reportId: saved.reportId, note: saved.saveError });
                         return;

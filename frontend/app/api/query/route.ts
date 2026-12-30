@@ -1,7 +1,7 @@
 import { generateText } from 'ai';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, saveHistoryReport, updateGenerationJob } from '@/utils/server-jobs';
 import { isStructuredReport } from '@/utils/generation';
-import { GENERATION_MODEL_LABEL } from '@/utils/model';
+import { GENERATION_MODEL_LABEL, GENERATION_PROVIDER_OPTIONS, MAX_OUTPUT_TOKENS, OUTPUT_FORMAT_RULE } from '@/utils/model';
 
 export const maxDuration = 300;
 
@@ -94,7 +94,7 @@ export async function POST(req: Request) {
     const persona = `당신의 이름은 'JongLaw AI'입니다.
 당신은 사용자의 법률 질의를 변호사 수준의 체계적인 법률 검토 프로세스로 처리하여, 구조화된 법률 검토 보고서를 생성 및 제공하는 전문 법률 어시스턴트입니다.`;
 
-    const sourceRule = `\n\n[참고 자료 사용 원칙]\n- 위 참고 자료 중 질문과 직접 관련 없는 내용은 사용하지 말고 무시하십시오 (관련성은 스스로 판단).\n- 답변·분석에 실제로 근거로 삼은 법령·판례의 정확한 명칭(조문 포함)을 본문에 명시하십시오.\n- 참고 자료에 근거가 없으면 일반 법리로 답하되, 추측을 단정적으로 쓰지 마십시오.`;
+    const sourceRule = `\n\n[참고 자료 사용 원칙]\n- 위 참고 자료 중 질문과 직접 관련 없는 내용은 사용하지 말고 무시하십시오 (관련성은 스스로 판단).\n- 답변·분석에 실제로 근거로 삼은 법령·판례의 정확한 명칭(조문 포함)을 본문에 명시하십시오.\n- 참고 자료에 근거가 없으면 일반 법리로 답하되, 추측을 단정적으로 쓰지 마십시오.${OUTPUT_FORMAT_RULE}`;
 
     let systemInstruction = '';
     if (ragIntent === 'CHAT') {
@@ -110,13 +110,19 @@ export async function POST(req: Request) {
         model: GENERATION_MODEL,
         system: systemInstruction,
         messages: [{ role: 'user', content: query }],
-        maxOutputTokens: ragIntent === 'REPORT' ? 8000 : 2000,
-        providerOptions: { gateway: { tags: ['feature:api-query'] } },
+        maxOutputTokens: ragIntent === 'REPORT' ? MAX_OUTPUT_TOKENS.report : MAX_OUTPUT_TOKENS.chat,
+        providerOptions: { ...GENERATION_PROVIDER_OPTIONS, gateway: { tags: ['feature:api-query'] } },
       });
       text = generated.text;
+      const tokenUsage = JSON.parse(JSON.stringify(generated.usage || {}));
+      // 본문 없이 끝난 응답(안전 필터·출력 상한)은 실패로 알린다. 쓴 토큰은 먼저 기록한다.
+      if (!text.trim()) {
+        await updateGenerationJob(backendAuth, jobId, { token_usage: tokenUsage });
+        throw new Error(`AI가 본문 없이 응답을 마쳤습니다. (${generated.finishReason})`);
+      }
       await updateGenerationJob(backendAuth, jobId, {
         status: 'complete', stage: 'API 응답 완료', progress: 100, intent: ragIntent,
-        token_usage: JSON.parse(JSON.stringify(generated.usage || {})),
+        token_usage: tokenUsage,
       });
     } catch (generationError) {
       await updateGenerationJob(backendAuth, jobId, {

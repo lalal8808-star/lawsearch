@@ -11,6 +11,8 @@ export const CHAT_LIMITS = {
 /**
  * 클라이언트가 보낸 대화를 정규화하고 분량 상한 안으로 줄인다.
  * 최신 메시지부터 채우고, pinnedLeading개(후속 질의의 원 보고서 질의·답변)는 항상 유지한다.
+ * 본문이 빈 메시지(생성 취소로 남은 빈 말풍선 등)는 Claude가 요청 전체를 400으로 거부하므로 뺀다.
+ * 마지막 메시지는 비어 있어도 남겨, 빈 질문을 호출한 쪽이 걸러낼 수 있게 한다.
  * maxTotalChars ≥ (pinnedLeading + 1) × maxMessageChars 이면 마지막 메시지는 항상 남는다.
  */
 export function limitChatMessages(
@@ -21,7 +23,7 @@ export function limitChatMessages(
   const all: ChatMessage[] = raw.map((message: any) => ({
     role: message?.role === 'assistant' ? 'assistant' : 'user',
     content: String(message?.content ?? '').slice(0, limits.maxMessageChars),
-  }));
+  } satisfies ChatMessage)).filter((message, index) => message.content.trim() || index === raw.length - 1);
   if (all.length === 0) return [];
 
   const pinned = all.slice(0, Math.min(pinnedLeading, all.length - 1));
