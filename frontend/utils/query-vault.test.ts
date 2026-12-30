@@ -3,10 +3,12 @@ import {
     SENDING_STALE_MS,
     emptyVault,
     readVault,
+    unsettledJobIds,
     vaultItems,
     vaultKey,
     withDraft,
     withEntryUpdate,
+    withJobDone,
     withSent,
     withoutItem,
     writeVault,
@@ -86,6 +88,29 @@ describe("query vault", () => {
         expect(vaultItems(vault, [{ id: "job-a", status: "complete", report_id: 70 }], later)[0])
             .toMatchObject({ state: "done", reportId: 70 });
         expect(vaultItems(vault, [{ id: "job-a", status: "running" }], later)[0].state).toBe("sending");
+    });
+
+    it("lists the server jobs of queries whose result this device has not shown yet", () => {
+        let vault = withSent(emptyVault(), { id: "a", text: "보낸 뒤 새로고침된 질의", now: 1 });
+        vault = withEntryUpdate(vault, "a", { jobId: "job-a" }, 2);
+        vault = withSent(vault, { id: "b", text: "수신이 끊긴 질의", now: 3 });
+        vault = withEntryUpdate(vault, "b", { jobId: "job-b", status: "failed", note: "연결 끊김" }, 4);
+        vault = withSent(vault, { id: "c", text: "답변을 본 질의", now: 5 });
+        vault = withEntryUpdate(vault, "c", { jobId: "job-c", status: "done" }, 6);
+        vault = withSent(vault, { id: "d", text: "작업 등록 전 실패한 질의", now: 7 });
+
+        expect([...unsettledJobIds(vault)].sort()).toEqual(["job-a", "job-b"]);
+    });
+
+    it("marks the query of a restored answer done and leaves other queries alone", () => {
+        let vault = withSent(emptyVault(), { id: "a", text: "질의", now: 1 });
+        vault = withEntryUpdate(vault, "a", { jobId: "job-a", status: "failed", note: "연결 끊김" }, 2);
+
+        const restored = withJobDone(vault, "job-a", 3);
+        expect(restored.entries[0]).toMatchObject({ id: "a", status: "done", updatedAt: 3 });
+        expect(restored.entries[0].note).toBeUndefined();
+        expect(withJobDone(restored, "job-a", 4)).toBe(restored);
+        expect(withJobDone(vault, "job-unknown", 3)).toBe(vault);
     });
 
     it("survives a reload and ignores corrupt storage", () => {
