@@ -41,6 +41,17 @@ describe('limitChatMessages', () => {
     expect(limited.reduce((sum, m) => sum + m.content.length, 0)).toBeLessThanOrEqual(CHAT_LIMITS.maxTotalChars);
   });
 
+  it('drops blank messages left by a cancelled answer but keeps the final question slot', () => {
+    expect(limitChatMessages([
+      { role: 'user', content: '첫 질문' },
+      { role: 'assistant', content: '' },
+      { role: 'assistant', content: '  \n' },
+      { role: 'user', content: '다음 질문' },
+    ])).toEqual([{ role: 'user', content: '첫 질문' }, { role: 'user', content: '다음 질문' }]);
+    const blankQuestion = limitChatMessages([{ role: 'user', content: '첫 질문' }, { role: 'user', content: ' ' }]);
+    expect(blankQuestion[blankQuestion.length - 1].content.trim()).toBe('');
+  });
+
   it('caps the number of messages', () => {
     const limited = limitChatMessages(Array.from({ length: 100 }, () => msg('user', 10)));
     expect(limited).toHaveLength(CHAT_LIMITS.maxMessages);

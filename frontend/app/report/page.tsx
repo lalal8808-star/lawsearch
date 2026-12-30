@@ -8,6 +8,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import api from "@/utils/api";
 import { isUsableReportCache } from "@/utils/report-cache";
 import { ANALYSIS_TAG } from "@/utils/contract-analysis";
+import { engineLabel } from "@/utils/model";
 
 export default function ReportPage() {
     const [reportData, setReportData] = useState<any>(null);
@@ -76,7 +77,7 @@ export default function ReportPage() {
                         answer: job.result,
                         sources: job.sources || [],
                         evidenceManifest: [],
-                        engine: job.model,
+                        engine: job.model ? engineLabel(job.model) : undefined,
                         chat_history: [],
                         generationJobId: job.id,
                         saveStatus: job.report_id ? "saved" : "failed",

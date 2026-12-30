@@ -1,10 +1,10 @@
 import { generateText } from 'ai';
 
-// PDF/이미지 파싱 + GPT-6.1 Sol 분석까지 한 요청에서 처리하므로 기본 타임아웃보다 여유가 필요하다.
+// PDF/이미지 파싱 + AI 분석까지 한 요청에서 처리하므로 기본 타임아웃보다 여유가 필요하다.
 export const maxDuration = 300;
 import { createClient } from '@supabase/supabase-js';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, saveHistoryReport, updateGenerationJob } from '@/utils/server-jobs';
-import { GENERATION_MODEL_LABEL } from '@/utils/model';
+import { GENERATION_MODEL_LABEL, GENERATION_PROVIDER_OPTIONS, MAX_OUTPUT_TOKENS } from '@/utils/model';
 import { ANALYSIS_TAG, analysisReportQuery, analysisToMarkdown, parseAnalysisText } from '@/utils/contract-analysis';
 // @ts-expect-error pdf-parse v1 has no compatible ESM type declaration
 import pdf from 'pdf-parse/lib/pdf-parse.js';
@@ -158,9 +158,9 @@ export async function POST(req: Request) {
       generated = await generateText({
         model: GENERATION_MODEL,
         messages,
-        temperature: 0,
-        maxOutputTokens: 4000,
+        maxOutputTokens: MAX_OUTPUT_TOKENS.analysis,
         providerOptions: {
+          ...GENERATION_PROVIDER_OPTIONS,
           gateway: {
             user: user.id,
             tags: ['feature:document-analysis'],
@@ -183,7 +183,7 @@ export async function POST(req: Request) {
         status: 'error', stage: '분석 결과 형식 오류', token_usage: tokenUsage,
         error: 'AI 분석 결과를 JSON으로 읽지 못했습니다.',
       });
-      console.error(JSON.stringify({ event: 'analyze_parse_failed', requestId, chars: generated.text.length }));
+      console.error(JSON.stringify({ event: 'analyze_parse_failed', requestId, chars: generated.text.length, finishReason: generated.finishReason }));
       return new Response(
         JSON.stringify({ error: 'AI의 분석 결과를 올바른 데이터 구조로 변환하는 데 실패했습니다.', detail: generated.text }),
         { status: 500, headers: { 'Content-Type': 'application/json' } }

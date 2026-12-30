@@ -2,10 +2,11 @@ import { streamText } from 'ai';
 import { after } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { limitChatMessages } from '@/utils/chat-limits';
+import { GENERATION_PROVIDER_OPTIONS, MAX_OUTPUT_TOKENS, OUTPUT_FORMAT_RULE } from '@/utils/model';
 import { claimGenerationJob, GENERATION_MODEL, JobGateError, jsonError, updateGenerationJob } from '@/utils/server-jobs';
 
 // 이 라우트는 한 요청에서 인증 → 백엔드 query-context(법령 자동수집·임베딩·벡터검색, 20초+)
-// → GPT-6.1 Sol 보고서 생성까지 수행한다. 기본 타임아웃으로는 스트림 시작 전에 끊겨
+// → 보고서 생성까지 수행한다. 기본 타임아웃으로는 스트림 시작 전에 끊겨
 // 진행률이 98%에서 멈춘 것처럼 보이므로 상한을 늘린다.
 export const maxDuration = 300;
 
@@ -111,7 +112,7 @@ export async function POST(req: Request) {
 당신은 사용자의 법률 질의를 변호사 수준의 체계적인 법률 검토 프로세스로 처리하여, 구조화된 법률 검토 보고서를 생성 및 제공하는 전문 법률 어시스턴트입니다.`;
 
     // 참고 자료 사용 원칙: 질문과 무관한 자료는 스스로 판단해 배제하고, 사용한 법령은 명시
-    const sourceRule = `\n\n[참고 자료 사용 원칙]\n- 위 참고 자료 중 질문과 직접 관련 없는 내용은 사용하지 말고 무시하십시오 (관련성은 스스로 판단).\n- 답변·분석에 실제로 근거로 삼은 법령·판례의 정확한 명칭(조문 포함)을 본문에 명시하십시오.\n- 참고 자료에 근거가 없으면 일반 법리로 답하되, 추측을 단정적으로 쓰지 마십시오.`;
+    const sourceRule = `\n\n[참고 자료 사용 원칙]\n- 위 참고 자료 중 질문과 직접 관련 없는 내용은 사용하지 말고 무시하십시오 (관련성은 스스로 판단).\n- 답변·분석에 실제로 근거로 삼은 법령·판례의 정확한 명칭(조문 포함)을 본문에 명시하십시오.\n- 참고 자료에 근거가 없으면 일반 법리로 답하되, 추측을 단정적으로 쓰지 마십시오.${OUTPUT_FORMAT_RULE}`;
 
     let systemInstruction = '';
     if (followUp) {
@@ -124,13 +125,14 @@ export async function POST(req: Request) {
 
     // 5. Vercel AI Gateway 경유 호출 (model 문자열만으로 자동 라우팅, 인증은 VERCEL_OIDC_TOKEN)
     // 비용 통제: 사용자 단위 태깅으로 대시보드에서 사용량 추적·per-user 레이트리밋을 걸 수 있고,
-    // maxOutputTokens로 요청당 최대 출력을 제한해 폭주 비용을 막는다.
+    // maxOutputTokens로 요청당 최대 출력(생각 토큰 포함)을 제한해 폭주 비용을 막는다.
     const result = streamText({
       model: GENERATION_MODEL,
       system: systemInstruction,
       messages,
-      maxOutputTokens: effectiveIntent === 'REPORT' ? 8000 : followUp ? 2500 : 2000,
+      maxOutputTokens: effectiveIntent === 'REPORT' ? MAX_OUTPUT_TOKENS.report : MAX_OUTPUT_TOKENS.chat,
       providerOptions: {
+        ...GENERATION_PROVIDER_OPTIONS,
         gateway: {
           user: user.id,
           tags: [followUp ? 'feature:follow-up' : 'feature:chat', `intent:${effectiveIntent.toLowerCase()}`],
@@ -142,6 +144,16 @@ export async function POST(req: Request) {
       },
       async onFinish({ text, usage, finishReason }) {
         const isReport = effectiveIntent === 'REPORT';
+        const tokenUsage = usage ? JSON.parse(JSON.stringify(usage)) : {};
+        // 본문 없이 끝난 경우(안전 필터·출력 상한)를 '생성 완료'로 남기지 않는다. 쓴 토큰은 기록한다.
+        if (!text.trim()) {
+          console.error(JSON.stringify({ event: 'chat_empty_answer', requestId, jobId: activeJobId, finishReason, usage }));
+          await updateJob(token, activeJobId, {
+            status: 'error', stage: 'AI 응답 없음', token_usage: tokenUsage,
+            error: `AI가 본문 없이 응답을 마쳤습니다. (${finishReason})`,
+          });
+          return;
+        }
         await updateJob(token, activeJobId, {
           status: isReport ? 'generated' : 'complete',
           stage: isReport ? '보고서 생성 완료·저장 대기' : '답변 완료',
@@ -149,7 +161,7 @@ export async function POST(req: Request) {
           result: text,
           sources: ragSources,
           intent: effectiveIntent,
-          token_usage: usage ? JSON.parse(JSON.stringify(usage)) : {},
+          token_usage: tokenUsage,
         });
         console.info(JSON.stringify({ event: 'chat_finished', requestId, jobId: activeJobId, intent: effectiveIntent, followUp, finishReason, usage }));
       }

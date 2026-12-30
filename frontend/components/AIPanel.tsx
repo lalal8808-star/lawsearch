@@ -11,7 +11,7 @@ import ImageUpload from "./ImageUpload";
 import CompletionAlertToggle from "./CompletionAlertToggle";
 import FactSheetModal from "./FactSheetModal";
 import { isStructuredReport, streamingProgress, usagePercent } from "@/utils/generation";
-import { GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
+import { engineLabel, GENERATION_MODEL, GENERATION_MODEL_LABEL } from "@/utils/model";
 import { LOAD_QUERY_EVENT, SIGNED_OUT_EVENT, VaultEntry, withDraft, withEntryUpdate, withSent } from "@/utils/query-vault";
 import { useQueryVault, vaultUserKey } from "@/utils/use-query-vault";
 import { announceCompletion } from "@/utils/completion-alerts";
@@ -179,7 +179,7 @@ export default function AIPanel() {
                     { role: 'user', content: recoverable.query },
                     {
                         role: 'assistant', content: recoverable.result, sources: recoverable.sources || [],
-                        intent: recoverable.intent || 'REPORT', engine: recoverable.model || GENERATION_MODEL_LABEL,
+                        intent: recoverable.intent || 'REPORT', engine: engineLabel(recoverable.model || GENERATION_MODEL),
                         clientRequestId: recoverable.id, jobId: recoverable.id,
                         saveStatus: 'failed', saveError: '이전에 생성되었지만 히스토리에 저장되지 않은 보고서를 복구했습니다.',
                     },
@@ -617,7 +617,7 @@ export default function AIPanel() {
                             recoveredAnswer,
                             Array.isArray(recoveredJob.sources) ? recoveredJob.sources : [],
                             activeJobId,
-                            recoveredJob.model?.replace(/^openai\//, "") || GENERATION_MODEL_LABEL
+                            engineLabel(recoveredJob.model || GENERATION_MODEL)
                         );
                         settleVaultEntry({ status: "done", reportId: saved.reportId, note: saved.saveError });
                         return;
