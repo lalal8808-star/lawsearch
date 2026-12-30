@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isStructuredReport, pickRecoverableJob, plainAnswerText, streamingProgress, usagePercent } from "./generation";
+import { isStructuredReport, pickRecoverableJob, plainAnswer, plainAnswerText, streamingProgress, usagePercent } from "./generation";
 
 describe("isStructuredReport", () => {
     it("trusts an explicit REPORT intent", () => {
@@ -90,5 +90,12 @@ describe("streamingProgress", () => {
     it("never reaches the completion stage before the stream ends", () => {
         expect(streamingProgress(1_000_000)).toBe(88);
         expect(streamingProgress(Number.NaN)).toBe(70);
+    });
+});
+
+describe("plainAnswer", () => {
+    it("removes bold and heading marks but keeps lists and other symbols", () => {
+        expect(plainAnswer("## 결론\n**건물 소재지** 법원에 신청합니다.\n- 3 * 4 = 12\n1. 민법 #536조"))
+            .toBe("결론\n건물 소재지 법원에 신청합니다.\n- 3 * 4 = 12\n1. 민법 #536조");
     });
 });

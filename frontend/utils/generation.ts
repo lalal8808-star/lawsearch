@@ -65,3 +65,8 @@ export function usagePercent(totalTokens: number, tokenLimit: number): number {
     if (!Number.isFinite(tokenLimit) || tokenLimit <= 0) return 100;
     return Math.min(100, Math.max(0, Math.round(totalTokens / tokenLimit * 100)));
 }
+
+/** 글자를 그대로 보여주는 상담창용: 굵게(**)와 제목(#) 기호만 걷어낸다. 저장된 원문은 바꾸지 않는다. */
+export function plainAnswer(answer: string): string {
+    return answer.replace(/\*\*(.+?)\*\*/g, "$1").replace(/^[ \t]*#{1,6}[ \t]+/gm, "");
+}

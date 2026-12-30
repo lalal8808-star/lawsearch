@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Send, MessageSquare, Loader2, Scale, Save, Download, CheckCircle2, AlertCircle } from 'lucide-react';
 import api, { getAuthToken } from '@/utils/api';
 import { GENERATION_MODEL } from '@/utils/model';
+import { plainAnswer } from '@/utils/generation';
 
 interface Message {
     role: 'user' | 'assistant';
@@ -225,7 +226,7 @@ export default function ReportChatSection({ reportId, initialHistory = [], query
                                     ? 'bg-primary text-white'
                                     : 'bg-white text-secondary border border-secondary/10 border-l-2 border-l-accent'
                                 }`}>
-                                <p className="text-sm md:text-base leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                                <p className="text-sm md:text-base leading-relaxed whitespace-pre-wrap">{msg.role === 'assistant' ? plainAnswer(msg.content) : msg.content}</p>
                             </div>
                         </div>
                     ))}
